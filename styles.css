@@ -64,12 +64,16 @@
 .osheet-clickable:hover { background: var(--background-modifier-hover); }
 .osheet-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--background-modifier-hover); border: 1px solid var(--background-modifier-border); font-size: var(--font-ui-smaller); line-height: 1.6; }
 .osheet-chip-pick { cursor: pointer; opacity: 0.7; }
-.osheet-chip-pick.is-selected { opacity: 1; background: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
+.osheet-chip-pick.is-selected { opacity: 1; color: var(--osheet-option-color); border-color: var(--osheet-option-color); background: color-mix(in srgb, var(--osheet-option-color) 20%, var(--background-primary)); }
 .osheet-chips-pick { padding: 4px 0 12px; }
 .osheet-add-option { margin-bottom: 8px; }
 
 /* link cell */
 .osheet-linkcell { display: flex; align-items: center; gap: 2px; padding: 0 6px; min-height: 30px; }
+.osheet-linkcell .osheet-input { flex: 1 1 0; min-width: 0; }
+.osheet-money-range { display: flex; align-items: center; gap: 3px; padding: 0 4px; min-height: 30px; }
+.osheet-money-input { flex: 1 1 0; min-width: 0; height: 26px; padding: 0 4px; }
+.osheet-money-currency { font-size: var(--font-ui-smaller); }
 .osheet-link { color: var(--link-color); cursor: pointer; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 .osheet-link:hover { text-decoration: underline; }
 .osheet-link.is-unresolved { color: var(--text-muted); text-decoration: line-through; }

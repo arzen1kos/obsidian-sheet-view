@@ -4,7 +4,7 @@
  * Plain JavaScript, no build step. Sheets are stored as JSON in ".osheet" files.
  */
 const obsidian = require('obsidian');
-const { Plugin, TextFileView, Modal, Menu, Notice, FuzzySuggestModal, PluginSettingTab, Setting, TFile } = obsidian;
+const { Plugin, TextFileView, Modal, Menu, Notice, FuzzySuggestModal, PluginSettingTab, Setting, TFile, openExternal } = obsidian;
 
 const VIEW_TYPE = 'osheet-view';
 const EXT = 'osheet';
@@ -13,6 +13,8 @@ const SINGLETON_SHEET_PATH = 'Job Application Tracker.osheet';
 const TYPES = [
   ['text', 'Text', 'Aa'],
   ['link', 'Obsidian link', '↗'],
+  ['url', 'URL', '↗'],
+  ['money', 'Money range (NZD)', '$'],
   ['list', 'List (multiple)', '≡'],
   ['select', 'List (single)', '▾'],
   ['date', 'Date', '◷'],
@@ -22,14 +24,66 @@ const TYPE_ICON = Object.fromEntries(TYPES.map((t) => [t[0], t[2]]));
 const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const DEFAULT_STATUSES = ['Wishlist', 'Applied', 'Screening', 'Interviewing', 'Offer', 'Accepted', 'Rejected', 'Withdrawn', 'Ghosted'];
+const DEFAULT_CATEGORIES = ['AI', 'Developer', 'QA', 'Helpdesk', 'IoT', 'Cybersecurity', 'General IT', 'Others', 'Retail', 'Project Manager'];
+const DEFAULT_STATUSES = ['Wishlist', 'In Progress', 'Applied', 'Screening', 'Interviewing', 'Offer', 'Accepted', 'Rejected', 'Withdrawn', 'Ghosted', 'Blocked'];
+const DEFAULT_PRIORITIES = ['High', 'Medium', 'Low'];
+const DEFAULT_GAPS = ['Citizenship', "Driver's License", 'Experience', 'Junior', 'Location', 'Special Projects', 'Special Tools', 'Advanced AI', 'Late'];
+const DEFAULT_LOCATIONS = ['Christchurch', 'Auckland', 'Otago', 'Wellington', 'North Island', 'South Island', 'Australia', 'International'];
+const DEFAULT_JOB_TYPES = ['Full Time', 'Part Time', 'Contract/Temp', 'Casual/Vacation', 'Internship', 'Expression of Interest'];
+const DEFAULT_MODES = ['On site', 'Hybrid', 'Remote'];
 const STATUS_COLORS = {
   Wishlist: '#94a3b8', Applied: '#3b82f6', Screening: '#06b6d4', Interviewing: '#8b5cf6',
   Offer: '#f59e0b', Accepted: '#10b981', Rejected: '#ef4444', Withdrawn: '#64748b', Ghosted: '#ea580c',
 };
 const COLOR_PALETTE = ['#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#10b981', '#f59e0b', '#6366f1', '#14b8a6'];
 const safeColor = (value) => /^#[0-9a-f]{6}$/i.test(String(value || '')) ? value : '';
-const optionColor = (col, value) => safeColor(col && col.optionColors && col.optionColors[value]) || STATUS_COLORS[value] || COLOR_PALETTE[Math.abs(String(value).split('').reduce((n, c) => n + c.charCodeAt(0), 0)) % COLOR_PALETTE.length];
+const optionColor = (col, value) => {
+  const colors = col && col.optionColors;
+  const legacyStatusColors = colors && Object.keys(colors).length > 0 &&
+    Object.keys(colors).every((key) => safeColor(colors[key]) === STATUS_COLORS[key]);
+  const customColor = !legacyStatusColors && safeColor(colors && colors[value]);
+  if (customColor) return customColor;
+  const key = String(col && (col.id || col.name) || 'List');
+  const hash = Math.abs(key.split('').reduce((total, char) => total + char.charCodeAt(0), 0));
+  return COLOR_PALETTE[hash % COLOR_PALETTE.length];
+};
+const websiteUrl = (value) => {
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return '';
+  const candidate = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+  try {
+    const url = new URL(candidate);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+};
+const moneyBounds = (value) => {
+  const range = value && typeof value === 'object' ? value : { min: value, max: value };
+  const amount = (part) => part == null || String(part).trim() === '' ? null : Number(part);
+  const min = amount(range.min), max = amount(range.max);
+  return {
+    min: min != null && Number.isFinite(min) ? min : null,
+    max: max != null && Number.isFinite(max) ? max : null,
+  };
+};
+const moneySortValue = (value) => {
+  const { min, max } = moneyBounds(value);
+  return min == null ? max : min;
+};
+const formatMoney = (value) => new Intl.NumberFormat('en-NZ', {
+  style: 'currency',
+  currency: 'NZD',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+}).format(value);
+const moneyText = (value) => {
+  const { min, max } = moneyBounds(value);
+  if (min == null && max == null) return '';
+  if (min == null) return `Up to ${formatMoney(max)}`;
+  if (max == null) return `${formatMoney(min)}+`;
+  return min === max ? formatMoney(min) : `${formatMoney(min)} – ${formatMoney(max)}`;
+};
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -62,19 +116,39 @@ function parseDate(s) {
   return Number.isNaN(t) ? '' : ymd(new Date(t));
 }
 
+function defaultColumns() {
+  return [
+    { id: uid(), name: 'Category', type: 'select', options: DEFAULT_CATEGORIES.slice() },
+    { id: uid(), name: 'Date Applied', type: 'date' },
+    { id: uid(), name: 'Status', type: 'select', options: DEFAULT_STATUSES.slice(), optionColors: Object.assign({}, STATUS_COLORS) },
+    { id: uid(), name: 'Priority', type: 'select', options: DEFAULT_PRIORITIES.slice() },
+    { id: uid(), name: 'Gaps', type: 'list', options: DEFAULT_GAPS.slice() },
+    { id: uid(), name: 'Date Posted', type: 'date' },
+    { id: uid(), name: 'Website', type: 'url' },
+    { id: uid(), name: 'Role', type: 'text' },
+    { id: uid(), name: 'Company', type: 'text' },
+    { id: uid(), name: 'Address', type: 'text' },
+    { id: uid(), name: 'Location', type: 'select', options: DEFAULT_LOCATIONS.slice() },
+    { id: uid(), name: 'Job Type', type: 'select', options: DEFAULT_JOB_TYPES.slice() },
+    { id: uid(), name: 'Mode', type: 'select', options: DEFAULT_MODES.slice() },
+    { id: uid(), name: 'Salary', type: 'money' },
+    { id: uid(), name: 'Contacts', type: 'text' },
+    { id: uid(), name: 'Tech Stack', type: 'list', options: [] },
+    { id: uid(), name: 'Note', type: 'link' },
+  ];
+}
+
 function blankSheet() {
-  const name = uid(), status = uid(), tags = uid(), due = uid(), note = uid();
+  const columns = defaultColumns();
+  const role = columns.find((col) => col.name === 'Role');
+  const status = columns.find((col) => col.name === 'Status');
+  const dateApplied = columns.find((col) => col.name === 'Date Applied');
   return {
     version: 1,
-    columns: [
-      { id: name, name: 'Name', type: 'text' },
-      { id: status, name: 'Status', type: 'select', options: DEFAULT_STATUSES.slice(), optionColors: Object.assign({}, STATUS_COLORS) },
-      { id: tags, name: 'Tags', type: 'list', options: [] },
-      { id: due, name: 'Due', type: 'date' },
-      { id: note, name: 'Note', type: 'link' },
-    ],
-    rows: [{ id: uid(), cells: { [name]: 'Example row', [status]: 'Applied' } }],
-    view: { type: 'table', filters: [], sort: null, kanbanCol: status, calendarCol: due },
+    defaultColumnsVersion: 1,
+    columns,
+    rows: [{ id: uid(), cells: { [role.id]: 'Example row', [status.id]: 'Applied' } }],
+    view: { type: 'table', filters: [], sort: null, kanbanCol: status.id, calendarCol: dateApplied.id },
   };
 }
 
@@ -136,10 +210,52 @@ const Logic = {
     return d;
   },
 
+  ensureDefaultColumns(sheet) {
+    if (sheet.defaultColumnsVersion >= 1) return false;
+    const existing = sheet.columns.slice();
+    const existingByName = new Map();
+    existing.forEach((col) => {
+      const key = col.name.trim().toLowerCase();
+      if (!existingByName.has(key)) existingByName.set(key, col);
+    });
+    let changed = false;
+    const requested = defaultColumns().map((template) => {
+      const col = existingByName.get(template.name.toLowerCase());
+      if (!col) return template;
+      if (template.name === 'Status' && col.type === 'select') {
+        const options = col.options || [];
+        const merged = DEFAULT_STATUSES.concat(options.filter((option) => !DEFAULT_STATUSES.includes(option)));
+        if (merged.length !== options.length || merged.some((option, index) => option !== options[index])) {
+          col.options = merged;
+          changed = true;
+        }
+      }
+      return col;
+    });
+    const requestedSet = new Set(requested.filter((col) => existing.includes(col)));
+    const columns = requested.concat(existing.filter((col) => !requestedSet.has(col)));
+    if (columns.length !== existing.length || columns.some((col, index) => col !== existing[index])) changed = true;
+    sheet.columns = columns;
+    const status = requested.find((col) => col.name === 'Status');
+    const dateApplied = requested.find((col) => col.name === 'Date Applied');
+    if (!sheet.view.kanbanCol || !columns.some((col) => col.id === sheet.view.kanbanCol)) {
+      sheet.view.kanbanCol = status.id;
+      changed = true;
+    }
+    if (!sheet.view.calendarCol || !columns.some((col) => col.id === sheet.view.calendarCol)) {
+      sheet.view.calendarCol = dateApplied.id;
+      changed = true;
+    }
+    sheet.defaultColumnsVersion = 1;
+    changed = true;
+    return changed;
+  },
+
   cellText(col, v) {
     if (isEmpty(v)) return '';
     if (col.type === 'list') return asList(v).join(', ');
     if (col.type === 'link') return linkLabel(v);
+    if (col.type === 'money') return moneyText(v);
     return String(v);
   },
 
@@ -155,7 +271,7 @@ const Logic = {
 
   matches(row, col, f) {
     const v = row.cells[col.id];
-    const empty = isEmpty(v);
+    const empty = col.type === 'money' ? moneySortValue(v) == null : isEmpty(v);
     if (f.op === 'empty') return empty;
     if (f.op === 'not_empty') return !empty;
     const q = String(f.value == null ? '' : f.value).trim().toLowerCase();
@@ -184,14 +300,17 @@ const Logic = {
       .map((r, i) => [r, i])
       .sort((a, b) => {
         const va = a[0].cells[col.id], vb = b[0].cells[col.id];
-        const ea = isEmpty(va), eb = isEmpty(vb);
+        const ea = col.type === 'money' ? moneySortValue(va) == null : isEmpty(va);
+        const eb = col.type === 'money' ? moneySortValue(vb) == null : isEmpty(vb);
         if (ea && eb) return a[1] - b[1];
         if (ea) return 1; // empty values always last
         if (eb) return -1;
         const ta = Logic.cellText(col, va), tb = Logic.cellText(col, vb);
         const c = col.type === 'date'
           ? (ta < tb ? -1 : ta > tb ? 1 : 0)
-          : ta.localeCompare(tb, undefined, { numeric: true, sensitivity: 'base' });
+          : col.type === 'money'
+            ? moneySortValue(va) - moneySortValue(vb)
+            : ta.localeCompare(tb, undefined, { numeric: true, sensitivity: 'base' });
         return c * dir || a[1] - b[1];
       })
       .map((x) => x[0]);
@@ -209,11 +328,23 @@ const Logic = {
   convert(v, from, to, resolve) {
     if (isEmpty(v)) return to === 'list' ? [] : '';
     if (from === to) return v;
-    const asText = from === 'link' ? linkLabel(v) : Array.isArray(v) ? v.join(', ') : String(v);
+    const asText = from === 'link' ? linkLabel(v) : from === 'money' ? moneyText(v) : Array.isArray(v) ? v.join(', ') : String(v);
     switch (to) {
       case 'list': return Array.isArray(v) ? v : asText.split(',').map((s) => s.trim()).filter(Boolean);
       case 'select': return Array.isArray(v) ? String(v[0] || '') : asText;
       case 'date': return parseDate(asText);
+      case 'money': {
+        const raw = asText.replace(/NZD|NZ\$/gi, '').replace(/[,$]/g, '').trim();
+        const maxOnly = raw.match(/^up to\s*(\d+(?:\.\d+)?)$/i);
+        const minOnly = raw.match(/^(\d+(?:\.\d+)?)\+$/);
+        if (maxOnly) return { min: null, max: Number(maxOnly[1]) };
+        if (minOnly) return { min: Number(minOnly[1]), max: null };
+        const match = raw.match(/^(\d+(?:\.\d+)?)\s*(?:[-–]\s*(\d+(?:\.\d+)?))?$/);
+        if (!match) return '';
+        const min = Number(match[1]), max = match[2] == null ? min : Number(match[2]);
+        return min <= max ? { min, max } : '';
+      }
+      case 'url': return websiteUrl(asText) || asText;
       case 'link': {
         const hit = resolve ? resolve(asText) : null;
         return hit || asText;
@@ -360,6 +491,7 @@ class ListModal extends Modal {
     if (!this.opts.length) this.chipHost.createSpan({ cls: 'osheet-placeholder', text: 'No options yet.' });
     this.opts.forEach((o) => {
       const c = this.chipHost.createSpan({ cls: 'osheet-chip osheet-chip-pick' + (this.sel.has(o) ? ' is-selected' : ''), text: o });
+      c.style.setProperty('--osheet-option-color', optionColor(this.col, o));
       on(c, 'click', () => { if (this.sel.has(o)) this.sel.delete(o); else this.sel.add(o); this.drawChips(); });
     });
   }
@@ -491,8 +623,14 @@ class SheetView extends TextFileView {
 
   setViewData(data, clear) {
     this.raw = data;
-    try { this.sheet = Logic.parse(data); this.error = null; } catch (e) { this.sheet = null; this.error = e; }
+    let updatedDefaults = false;
+    try {
+      this.sheet = Logic.parse(data);
+      this.error = null;
+      if (this.file && this.file.path === SINGLETON_SHEET_PATH) updatedDefaults = Logic.ensureDefaultColumns(this.sheet);
+    } catch (e) { this.sheet = null; this.error = e; }
     if (clear) { this.showFilters = false; this.calMonth = null; }
+    if (updatedDefaults) this.requestSave();
     this.render();
   }
 
@@ -873,6 +1011,81 @@ class SheetView extends TextFileView {
       if (col.type === 'text') {
         const inp = host.createEl('input', { type: 'text', cls: 'osheet-input', value: val == null ? '' : String(val) });
         on(inp, 'change', () => commit(inp.value, true));
+      } else if (col.type === 'url') {
+        const edit = () => {
+          host.empty();
+          const box = host.createDiv('osheet-linkcell');
+          const inp = box.createEl('input', { type: 'url', cls: 'osheet-input', value: row.cells[col.id] || '', placeholder: 'https://example.com', attr: { 'aria-label': `Website URL for ${col.name}` } });
+          const save = () => {
+            const entered = inp.value.trim();
+            const normalized = websiteUrl(entered);
+            if (entered && !normalized) {
+              new Notice('Enter a valid website URL using http or https.');
+              return;
+            }
+            commit(normalized, true);
+            draw();
+          };
+          on(inp, 'change', save);
+          on(inp, 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+          on(box.createEl('button', { text: 'Save', cls: 'osheet-icon-btn' }), 'click', save);
+          inp.focus();
+        };
+        const drawUrl = () => {
+          host.empty();
+          const value = row.cells[col.id];
+          if (!value) { edit(); return; }
+          const box = host.createDiv('osheet-linkcell');
+          const url = websiteUrl(value);
+          if (url) {
+            const a = box.createEl('a', {
+              cls: 'osheet-link',
+              text: String(value),
+              attr: { href: url, target: '_blank', rel: 'noopener noreferrer', title: String(value) },
+            });
+            on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); openExternal(url); });
+          } else {
+            box.createSpan({ cls: 'osheet-card-text', text: String(value) });
+          }
+          on(box.createEl('button', { text: '✎', cls: 'osheet-icon-btn', attr: { 'aria-label': `Edit ${col.name} URL` } }), 'click', edit);
+        };
+        drawUrl();
+      } else if (col.type === 'money') {
+        const range = moneyBounds(val);
+        const box = host.createDiv('osheet-money-range');
+        const min = box.createEl('input', {
+          type: 'number',
+          cls: 'osheet-input osheet-money-input',
+          value: range.min == null ? '' : String(range.min),
+          attr: { min: '0', step: '0.01', 'aria-label': `${col.name} minimum NZD`, placeholder: 'Min' },
+        });
+        box.createSpan({ cls: 'osheet-muted', text: '–' });
+        const max = box.createEl('input', {
+          type: 'number',
+          cls: 'osheet-input osheet-money-input',
+          value: range.max == null ? '' : String(range.max),
+          attr: { min: '0', step: '0.01', 'aria-label': `${col.name} maximum NZD`, placeholder: 'Max' },
+        });
+        box.createSpan({ cls: 'osheet-muted osheet-money-currency', text: 'NZD' });
+        const save = () => {
+          const minValue = min.value.trim() ? Number(min.value) : null;
+          const maxValue = max.value.trim() ? Number(max.value) : null;
+          if ((minValue != null && !Number.isFinite(minValue)) || (maxValue != null && !Number.isFinite(maxValue))) {
+            new Notice('Enter valid numeric salary amounts.');
+            return;
+          }
+          if ((minValue != null && minValue < 0) || (maxValue != null && maxValue < 0)) {
+            new Notice('Salary amounts must be zero or greater.');
+            return;
+          }
+          if (minValue != null && maxValue != null && minValue > maxValue) {
+            new Notice('Minimum salary cannot exceed maximum salary.');
+            return;
+          }
+          commit(minValue == null && maxValue == null ? '' : { min: minValue, max: maxValue }, true);
+        };
+        on(min, 'change', save);
+        on(max, 'change', save);
       } else if (col.type === 'date') {
         const inp = host.createEl('input', { type: 'date', cls: 'osheet-input', value: val || '' });
         on(inp, 'change', () => commit(inp.value, true));
@@ -906,7 +1119,10 @@ class SheetView extends TextFileView {
         const box = host.createDiv('osheet-chips osheet-clickable');
         const items = asList(val);
         if (!items.length) box.createSpan({ cls: 'osheet-placeholder', text: 'Empty' });
-        items.forEach((t) => box.createSpan({ cls: 'osheet-chip', text: t }));
+        items.forEach((t) => {
+          const chip = box.createSpan({ cls: 'osheet-chip osheet-colored-chip', text: t });
+          chip.style.setProperty('--osheet-option-color', optionColor(col, t));
+        });
         on(box, 'click', () => new ListModal(this.app, col, items, (vals) => { commit(vals); draw(); }).open());
       } else if (col.type === 'link') {
         const box = host.createDiv('osheet-linkcell');
@@ -936,14 +1152,22 @@ class SheetView extends TextFileView {
   renderValue(host, col, val) {
     if (col.type === 'list' || col.type === 'select') {
       asList(val).forEach((t) => {
-        const chip = host.createSpan({ cls: 'osheet-chip' + (col.type === 'select' ? ' osheet-colored-chip' : ''), text: t });
-        if (col.type === 'select') chip.style.setProperty('--osheet-option-color', optionColor(col, t));
+        const chip = host.createSpan({ cls: 'osheet-chip osheet-colored-chip', text: t });
+        chip.style.setProperty('--osheet-option-color', optionColor(col, t));
       });
     } else if (col.type === 'link') {
       const a = host.createEl('a', { cls: 'osheet-link', text: linkLabel(val), attr: { title: String(val) } });
       on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); this.openLink(val, e); });
+    } else if (col.type === 'url') {
+      const url = websiteUrl(val);
+      if (!url) {
+        host.createSpan({ cls: 'osheet-card-text', text: String(val) });
+        return;
+      }
+      const a = host.createEl('a', { cls: 'osheet-link', text: String(val), attr: { href: url, target: '_blank', rel: 'noopener noreferrer', title: String(val) } });
+      on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); openExternal(url); });
     } else {
-      host.createSpan({ cls: 'osheet-card-text', text: String(val) });
+      host.createSpan({ cls: 'osheet-card-text', text: Logic.cellText(col, val) });
     }
   }
 
@@ -1537,4 +1761,4 @@ class SheetViewsPlugin extends Plugin {
 }
 
 module.exports = SheetViewsPlugin;
-module.exports._internals = { Logic, SheetView, RowModal, blankSheet, VIEWS };
+module.exports._internals = { Logic, SheetView, RowModal, blankSheet, VIEWS, optionColor };
