@@ -20,7 +20,7 @@
 ### 📊 Visual Dashboard with 6 View Modes
 
 - **Kanban Board**: Drag-and-drop cards across pipeline stage columns (*Wishlist* ➔ *Applied* ➔ *Screening* ➔ *Interviewing* ➔ *Offer* ➔ *Accepted* / *Rejected* / *Withdrawn* / *Ghosted*). Moving cards instantly updates note frontmatter and logs timestamped status activity.
-- **Table View**: Company, Role, Status, Closing Date, Folder, Job Description, CV versions, Cover Letter versions, Notes, and artefact counts. Sort by closing date, filter by deadline, and open linked files directly without exposing raw paths.
+- **Table View**: Company, Role, Status, Closing Date, Folder, Job Description, CV versions, Cover Letter versions, Notes, and artefact counts. Sort by closing date, filter by deadline, and open linked files directly without exposing raw paths. Drag column borders to resize (widths persist per column), drag headers to reorder columns, and use row handles to save a manual row order. Row reordering is disabled while a sort is active; filters remain applied.
 - **List View**: Compact card layout highlighting workplace type, compensation, follow-up deadlines, and next scheduled interviews.
 - **Gallery View**: Status-accented cards for company, role, location, and closing date.
 - **Company View**: Group applications by company, with counts and status breakdowns; search and filters apply here too.

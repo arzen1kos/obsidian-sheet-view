@@ -99,6 +99,13 @@ const Logic = {
       c.id = c.id || uid();
       c.name = c.name || 'Column';
       if (!TYPE_LABEL[c.type]) c.type = 'text';
+      if (c.width != null) {
+        const width = Number(c.width);
+        if (Number.isFinite(width)) c.width = Math.max(80, Math.min(1200, width));
+        else delete c.width;
+      } else {
+        delete c.width;
+      }
       if ((c.type === 'list' || c.type === 'select') && !Array.isArray(c.options)) c.options = [];
       if (c.type === 'select') {
         if (c.name.toLowerCase() === 'status' && !c.options.length) c.options = DEFAULT_STATUSES.slice();
@@ -691,6 +698,35 @@ class SheetView extends TextFileView {
     this.changed();
   }
 
+  moveColumnTo(sourceId, targetId, after) {
+    const cols = this.sheet.columns;
+    const from = cols.findIndex((c) => c.id === sourceId);
+    const to = cols.findIndex((c) => c.id === targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const [column] = cols.splice(from, 1);
+    let insertAt = to + (after ? 1 : 0);
+    if (from < insertAt) insertAt--;
+    cols.splice(insertAt, 0, column);
+    this.changed();
+  }
+
+  reorderRows(sourceId, targetId, after) {
+    if (this.sheet.view.sort) return;
+    const visible = Logic.visibleRows(this.sheet);
+    const from = visible.findIndex((row) => row.id === sourceId);
+    const to = visible.findIndex((row) => row.id === targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const ordered = visible.slice();
+    const [row] = ordered.splice(from, 1);
+    let insertAt = to + (after ? 1 : 0);
+    if (from < insertAt) insertAt--;
+    ordered.splice(insertAt, 0, row);
+    const visibleIds = new Set(visible.map((item) => item.id));
+    let index = 0;
+    this.sheet.rows = this.sheet.rows.map((item) => visibleIds.has(item.id) ? ordered[index++] : item);
+    this.changed();
+  }
+
   changeType(col, nt) {
     if (col.type === nt) return;
     const s = this.sheet, v = s.view, old = col.type;
@@ -923,16 +959,108 @@ class SheetView extends TextFileView {
     const s = this.sheet, v = s.view;
     const wrap = host.createDiv('osheet-table-wrap');
     const table = wrap.createEl('table', { cls: 'osheet-table' });
+    const colgroup = table.createEl('colgroup');
+    colgroup.createEl('col').style.width = '56px';
+    const columnElements = new Map();
+    s.columns.forEach((col) => {
+      const el = colgroup.createEl('col');
+      el.style.width = `${col.width || 170}px`;
+      columnElements.set(col.id, el);
+    });
+    colgroup.createEl('col').style.width = '36px';
     const hr = table.createEl('thead').createEl('tr');
     hr.createEl('th', { cls: 'osheet-rownum' });
     s.columns.forEach((col) => {
       const th = hr.createEl('th', { cls: 'osheet-th' });
+      th.setAttribute('draggable', 'true');
       const inner = th.createDiv('osheet-th-inner');
       inner.createSpan({ cls: 'osheet-type-icon', text: TYPE_ICON[col.type] });
       inner.createSpan({ cls: 'osheet-th-name', text: col.name });
       if (v.sort && v.sort.colId === col.id) inner.createSpan({ cls: 'osheet-th-flag', text: v.sort.dir === 'desc' ? '↓' : '↑' });
       if (v.filters.some((f) => f.colId === col.id)) inner.createSpan({ cls: 'osheet-th-flag', text: 'filtered' });
-      on(th, 'click', (e) => this.columnMenu(col, e));
+      on(th, 'click', (e) => {
+        if (this.suppressColumnClick) {
+          e.preventDefault();
+          this.suppressColumnClick = false;
+          return;
+        }
+        this.columnMenu(col, e);
+      });
+      on(th, 'dragstart', (e) => {
+        this.dragColumnId = col.id;
+        this.suppressColumnClick = true;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', col.id);
+        th.addClass('is-dragging');
+      });
+      on(th, 'dragover', (e) => {
+        if (!this.dragColumnId || this.dragColumnId === col.id) return;
+        e.preventDefault();
+        const after = e.clientX > th.getBoundingClientRect().left + th.offsetWidth / 2;
+        th.toggleClass('is-drop-before', !after);
+        th.toggleClass('is-drop-after', after);
+      });
+      on(th, 'drop', (e) => {
+        if (!this.dragColumnId) return;
+        e.preventDefault();
+        const sourceId = this.dragColumnId;
+        const after = e.clientX > th.getBoundingClientRect().left + th.offsetWidth / 2;
+        this.dragColumnId = null;
+        this.moveColumnTo(sourceId, col.id, after);
+      });
+      on(th, 'dragend', () => {
+        this.dragColumnId = null;
+        th.removeClass('is-dragging');
+        table.querySelectorAll('.is-drop-before, .is-drop-after').forEach((el) => {
+          el.removeClass('is-drop-before');
+          el.removeClass('is-drop-after');
+        });
+        setTimeout(() => { this.suppressColumnClick = false; }, 0);
+      });
+
+      const resize = th.createEl('div', {
+        cls: 'osheet-resize-handle',
+        attr: {
+          role: 'separator',
+          'aria-orientation': 'vertical',
+          'aria-label': `Resize ${col.name} column`,
+          'aria-valuemin': '80',
+          'aria-valuemax': '1200',
+          'aria-valuenow': String(col.width || 170),
+          tabindex: '0',
+          draggable: 'false',
+        },
+      });
+      const setWidth = (width) => {
+        col.width = Math.max(80, Math.min(1200, Math.round(width)));
+        columnElements.get(col.id).style.width = `${col.width}px`;
+        resize.setAttribute('aria-valuenow', String(col.width));
+      };
+      on(resize, 'dragstart', (e) => { e.preventDefault(); e.stopPropagation(); });
+      on(resize, 'pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startWidth = col.width || th.getBoundingClientRect().width;
+        resize.setPointerCapture(e.pointerId);
+        const move = (event) => setWidth(startWidth + event.clientX - startX);
+        const finish = () => {
+          resize.removeEventListener('pointermove', move);
+          resize.removeEventListener('pointerup', finish);
+          resize.removeEventListener('pointercancel', finish);
+          this.requestSave();
+        };
+        resize.addEventListener('pointermove', move);
+        resize.addEventListener('pointerup', finish);
+        resize.addEventListener('pointercancel', finish);
+      });
+      on(resize, 'keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        setWidth((col.width || th.getBoundingClientRect().width) + (e.key === 'ArrowRight' ? 10 : -10));
+        this.requestSave();
+      });
     });
     const addTh = hr.createEl('th', { cls: 'osheet-add-col' });
     on(addTh.createEl('button', { text: '+', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Add column' } }), 'click', () => this.addColumn());
@@ -944,6 +1072,52 @@ class SheetView extends TextFileView {
       num.createSpan({ cls: 'osheet-rownum-n', text: String(ri + 1) });
       const acts = num.createSpan('osheet-row-actions');
       on(acts.createEl('button', { text: '⤢', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Open row' } }), 'click', () => new RowModal(this, row).open());
+      const dragHandle = acts.createEl('button', {
+        text: '⠿',
+        cls: 'osheet-icon-btn osheet-row-drag',
+        attr: {
+          'aria-label': v.sort ? 'Clear sorting to reorder rows' : 'Drag to reorder row',
+          title: v.sort ? 'Clear sorting to reorder rows' : 'Drag to reorder row',
+          draggable: v.sort ? 'false' : 'true',
+        },
+      });
+      if (v.sort) dragHandle.disabled = true;
+      on(dragHandle, 'dragstart', (e) => {
+        if (v.sort) { e.preventDefault(); return; }
+        this.dragId = row.id;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', row.id);
+        tr.addClass('is-dragging');
+      });
+      on(dragHandle, 'dragend', () => {
+        this.dragId = null;
+        tr.removeClass('is-dragging');
+        tb.querySelectorAll('.is-drop-before, .is-drop-after').forEach((el) => {
+          el.removeClass('is-drop-before');
+          el.removeClass('is-drop-after');
+        });
+      });
+      on(tr, 'dragover', (e) => {
+        if (!this.dragId || v.sort) return;
+        e.preventDefault();
+        const after = e.clientY > tr.getBoundingClientRect().top + tr.offsetHeight / 2;
+        tr.toggleClass('is-drop-before', !after);
+        tr.toggleClass('is-drop-after', after);
+      });
+      on(tr, 'drop', (e) => {
+        if (!this.dragId || v.sort) return;
+        e.preventDefault();
+        const sourceId = this.dragId;
+        const after = e.clientY > tr.getBoundingClientRect().top + tr.offsetHeight / 2;
+        this.dragId = null;
+        this.reorderRows(sourceId, row.id, after);
+      });
+      on(tr, 'dragleave', (e) => {
+        if (!tr.contains(e.relatedTarget)) {
+          tr.removeClass('is-drop-before');
+          tr.removeClass('is-drop-after');
+        }
+      });
       on(acts.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Delete row' } }), 'click', () => {
         new ConfirmModal(this.app, 'Delete this row?', 'Delete', () => this.deleteRow(row)).open();
       });
