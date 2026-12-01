@@ -16,7 +16,7 @@ const obsidian = {
   Setting: ObsidianStub,
   TFile: ObsidianStub,
   setIcon(element, iconId) { element.iconId = iconId; },
-  openExternal() {},
+  openExternal(url) { obsidian.openedExternal = url; },
 };
 
 const originalLoad = Module._load;
@@ -31,7 +31,7 @@ try {
   Module._load = originalLoad;
 }
 
-const { Logic, SheetView, InterviewModal, ViewConfigModal, splitLink, makeLink } = plugin._internals;
+const { Logic, SheetView, InterviewModal, WebsiteDisplayModal, ViewConfigModal, splitLink, makeLink } = plugin._internals;
 
 function makeSheet(rows, options) {
   options = options || {};
@@ -74,6 +74,7 @@ class FakeElement {
 
   createDiv(options) { return this.createEl('div', typeof options === 'string' ? { cls: options } : options); }
   createSpan(options) { return this.createEl('span', typeof options === 'string' ? { cls: options } : options); }
+  empty() { this.children = []; this.textContent = ''; }
   createEl(tag, options) {
     const child = new FakeElement(tag, options);
     this.children.push(child);
@@ -225,6 +226,66 @@ test('List view field configuration hides fields only from List rendering', () =
 
   assert.equal(host.findAll('osheet-list-detail-label').length, 0);
   assert.equal(sheet.rows[0].cells.location, 'Auckland');
+});
+
+test('Website display can use a selected field as link text without changing stored values', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'role', name: 'Role', type: 'text' },
+      { id: 'website', name: 'Website', type: 'url' },
+    ],
+    rows: [
+      { id: 'with-role', cells: { role: 'Software Engineer', website: 'https://careers.company.com/job/123' } },
+      { id: 'without-role', cells: { role: '', website: 'https://careers.company.com/job/456' } },
+    ],
+    view: { config: { website: { displayColumnId: 'role' } } },
+  });
+  const view = makeView(sheet);
+  const websiteCol = sheet.columns.find((col) => col.id === 'website');
+
+  const rendered = new FakeElement('div');
+  view.renderValue(rendered, websiteCol, sheet.rows[0].cells.website, sheet.rows[0]);
+  const roleLink = rendered.findAll('osheet-link')[0];
+  assert.equal(roleLink.text(), 'Software Engineer');
+  assert.equal(roleLink.attributes.href, 'https://careers.company.com/job/123');
+  assert.equal(roleLink.attributes.title, 'https://careers.company.com/job/123');
+  assert.equal(sheet.rows[0].cells.website, 'https://careers.company.com/job/123');
+  assert.equal(Logic.parse(JSON.stringify(sheet)).view.config.website.displayColumnId, 'role');
+
+  const websiteDisplay = new FakeElement('div');
+  view.renderValue(websiteDisplay, websiteCol, sheet.rows[0].cells.website, sheet.rows[0]);
+  assert.equal(websiteDisplay.findAll('osheet-link')[0].text(), 'Software Engineer');
+
+  const cell = new FakeElement('div');
+  view.cellEditor(cell, sheet.rows[0], websiteCol, { onChange() {} });
+  const tableLink = cell.findAll('osheet-link')[0];
+  assert.equal(tableLink.text(), 'Software Engineer');
+  tableLink.listeners.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(obsidian.openedExternal, 'https://careers.company.com/job/123');
+  assert.equal(sheet.rows[0].cells.role, 'Software Engineer');
+  assert.equal(sheet.rows[0].cells.website, 'https://careers.company.com/job/123');
+
+  const fallback = new FakeElement('div');
+  view.renderValue(fallback, websiteCol, sheet.rows[1].cells.website, sheet.rows[1]);
+  assert.equal(fallback.findAll('osheet-link')[0].text(), 'https://careers.company.com/job/456');
+
+  const modal = Object.create(WebsiteDisplayModal.prototype);
+  modal.view = view;
+  modal.contentEl = new FakeElement('div');
+  modal.titleEl = { setText() {} };
+  modal.close = () => {};
+  modal.onOpen();
+  const options = modal.contentEl.children[1].children;
+  assert.deepEqual(options.map((option) => option.textContent), ['Use Website URL', 'Role']);
+  const select = modal.contentEl.children[1];
+  const save = modal.contentEl.children[2].children[1];
+  select.value = 'role';
+  save.listeners.click();
+  assert.equal(sheet.view.config.website.displayColumnId, 'role');
+  select.value = '';
+  save.listeners.click();
+  assert.equal(sheet.view.config.website, undefined);
+  assert.equal(view.changeCount, 2);
 });
 
 test('gallery configuration controls title, visible fields, and field order without removing data', () => {

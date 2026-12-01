@@ -3,7 +3,7 @@
 
 # Sheet Views | Obsidian Plugin
 
-[`Version 0.2.9`](https://github.com/arzen1kos/obsidian-job-application-tracker/wiki/Home/f97205a93023ee5db94a0371e4dd06f986085fb6)
+[`Version 0.3.0`](https://github.com/arzen1kos/obsidian-sheet-view/wiki/Home/088b058a7298cc6dcaac0c89bd2fa9534d053607)
 
 Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows, metrics, canvas-node linking, configurable view layouts, and table, gallery, kanban, and calendar views.
 
@@ -136,6 +136,21 @@ When a sort is active:
 
 This allows manual organisation without losing sorting preferences.
 
+#### Column Configuration
+
+Column menus allow additional per-column settings:
+
+- Rename
+- Change type
+- Sort ascending
+- Sort descending
+- Filter by column
+- Configure display name (URL columns)
+- Reorder columns
+- Delete columns
+
+Display-name mappings are stored with the sheet and work across all views.
+
 ---
 
 ### ◰ Metrics Dashboard
@@ -210,21 +225,47 @@ The plugin links existing notes and canvases and does not create new canvas file
 
 URL fields automatically become clickable links.
 
-- Opens externally
+Features:
+
+- Opens externally in your default browser
 - Preserves normal text behaviour for non-URLs
 - Works throughout Table, Gallery, Kanban, and Calendar views
+- Supports custom display names using another column
 
----
+#### Custom URL Display Names
 
-### ◌ Modern UI Improvements
+Any Website column can use another column's value as its display label.
 
-- Icon-based view switcher
-- Icon-based Group By controls
-- Icon-based Sort controls
-- Icon-based Filter controls
-- Icon-based Configure controls
-- Accessible tooltips and labels
-- Responsive layout
+Example:
+
+| Role | Website |
+|--------|--------|
+| Software Engineer | https://company.com/job/123 |
+
+Displayed result:
+
+Software Engineer → clickable link to the stored URL
+
+The underlying URL value remains unchanged and continues to support:
+
+- filtering
+- sorting
+- searching
+- metrics
+- grouping
+- exports
+
+To configure:
+
+1. Open Table View.
+2. Click the **Website** column header.
+3. Select **Customize display name...**
+4. Choose a source column (for example **Role**).
+5. Save.
+
+The chosen column will be used as the link text across all renderers.
+
+If the mapped value is empty, the plugin automatically falls back to displaying the URL itself.
 
 ---
 
