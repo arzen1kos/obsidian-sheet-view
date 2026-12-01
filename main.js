@@ -65,14 +65,38 @@ const websiteUrl = (value) => {
     return '';
   }
 };
+function parseMoneyText(value) {
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  const currency = '(?:NZD\\s*)?(?:NZ\\$|\\$)?\\s*';
+  const amount = '(\\d[\\d,]*(?:\\.\\d+)?)';
+  const upTo = text.match(new RegExp(`^up to\\s+${currency}${amount}(?:\\s+(.*))?$`, 'i'));
+  if (upTo) {
+    const max = Number(upTo[1].replace(/,/g, ''));
+    return Number.isFinite(max) ? { min: null, max, note: String(upTo[2] || '').trim() } : null;
+  }
+  const range = text.match(new RegExp(`^${currency}${amount}\\s*(?:[-–]\\s*${currency}${amount})?\\s*(.*)$`, 'i'));
+  if (!range) return null;
+  const min = Number(range[1].replace(/,/g, ''));
+  const max = range[2] == null ? min : Number(range[2].replace(/,/g, ''));
+  let note = String(range[3] || '').trim();
+  if (range[2] == null && note === '+') return { min, max: null, note: '' };
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return null;
+  return { min, max, note };
+}
 const moneyBounds = (value) => {
-  const range = value && typeof value === 'object' ? value : { min: value, max: value };
+  const range = value && typeof value === 'object' ? value : parseMoneyText(value) || { min: value, max: value };
   const amount = (part) => part == null || String(part).trim() === '' ? null : Number(part);
   const min = amount(range.min), max = amount(range.max);
   return {
     min: min != null && Number.isFinite(min) ? min : null,
     max: max != null && Number.isFinite(max) ? max : null,
+    note: typeof range.note === 'string' ? range.note.trim() : '',
   };
+};
+const moneyIsEmpty = (value) => {
+  const { min, max, note } = moneyBounds(value);
+  return min == null && max == null && !note;
 };
 const moneySortValue = (value) => {
   const { min, max } = moneyBounds(value);
@@ -85,11 +109,12 @@ const formatMoney = (value) => new Intl.NumberFormat('en-NZ', {
   maximumFractionDigits: 2,
 }).format(value);
 const moneyText = (value) => {
-  const { min, max } = moneyBounds(value);
-  if (min == null && max == null) return '';
-  if (min == null) return `Up to ${formatMoney(max)}`;
-  if (max == null) return `${formatMoney(min)}+`;
-  return min === max ? formatMoney(min) : `${formatMoney(min)} – ${formatMoney(max)}`;
+  const { min, max, note } = moneyBounds(value);
+  let amount = '';
+  if (min == null && max != null) amount = `Up to ${formatMoney(max)}`;
+  else if (min != null && max == null) amount = `${formatMoney(min)}+`;
+  else if (min != null && max != null) amount = `${formatMoney(min)} - ${formatMoney(max)}`;
+  return [amount, note].filter(Boolean).join(' ');
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -277,6 +302,7 @@ function inferCsvType(name, values) {
   const isoDates = nonEmpty.every((value) =>
     /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(String(value).trim()) && !!csvDateValue(value));
   if (isoDates || (/\bdate\b/.test(label) && nonEmpty.every((value) => !!csvDateValue(value)))) return 'date';
+  if (/\b(salary|compensation|pay|wage)\b/.test(label) && nonEmpty.every((value) => !!parseMoneyText(value))) return 'money';
   if (['url', 'website', 'web address'].includes(label) ||
       nonEmpty.every((value) => /^https?:\/\//i.test(String(value).trim()) && !!websiteUrl(value))) return 'url';
   if (nonEmpty.some((value) => decodeCsvList(value).length > 1)) return 'list';
@@ -301,7 +327,10 @@ function convertCsvValue(raw, col) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' &&
           (parsed.min == null || Number.isFinite(Number(parsed.min))) &&
-          (parsed.max == null || Number.isFinite(Number(parsed.max)))) value = parsed;
+          (parsed.max == null || Number.isFinite(Number(parsed.max))) &&
+          (parsed.note == null || typeof parsed.note === 'string')) {
+        value = { min: parsed.min == null ? null : Number(parsed.min), max: parsed.max == null ? null : Number(parsed.max), note: parsed.note || '' };
+      }
     } catch (_) { /* try the existing money text conversion below */ }
     if (!value) {
       const converted = Logic.convert(raw, 'text', 'money');
@@ -587,7 +616,7 @@ const Logic = {
 
   matches(row, col, f) {
     const v = row.cells[col.id];
-    const empty = col.type === 'money' ? moneySortValue(v) == null : isEmpty(v);
+    const empty = col.type === 'money' ? moneyIsEmpty(v) : isEmpty(v);
     if (f.op === 'empty') return empty;
     if (f.op === 'not_empty') return !empty;
     const q = String(f.value == null ? '' : f.value).trim().toLowerCase();
@@ -650,15 +679,7 @@ const Logic = {
       case 'select': return Array.isArray(v) ? String(v[0] || '') : asText;
       case 'date': return parseDate(asText);
       case 'money': {
-        const raw = asText.replace(/NZD|NZ\$/gi, '').replace(/[,$]/g, '').trim();
-        const maxOnly = raw.match(/^up to\s*(\d+(?:\.\d+)?)$/i);
-        const minOnly = raw.match(/^(\d+(?:\.\d+)?)\+$/);
-        if (maxOnly) return { min: null, max: Number(maxOnly[1]) };
-        if (minOnly) return { min: Number(minOnly[1]), max: null };
-        const match = raw.match(/^(\d+(?:\.\d+)?)\s*(?:[-–]\s*(\d+(?:\.\d+)?))?$/);
-        if (!match) return '';
-        const min = Number(match[1]), max = match[2] == null ? min : Number(match[2]);
-        return min <= max ? { min, max } : '';
+        return parseMoneyText(asText) || '';
       }
       case 'url': return websiteUrl(asText) || asText;
       case 'link': {
@@ -1587,6 +1608,7 @@ class SheetView extends TextFileView {
     this.needsRefresh = false;
     this.dragId = null;
     this.bodyHost = null;
+    this.paginationHost = null;
   }
 
   getViewType() { return VIEW_TYPE; }
@@ -1608,7 +1630,14 @@ class SheetView extends TextFileView {
     this.render();
   }
 
-  clear() { this.sheet = null; this.raw = ''; this.bodyHost = null; this.currentPage = 0; this.contentEl.empty(); }
+  clear() {
+    this.sheet = null;
+    this.raw = '';
+    this.bodyHost = null;
+    this.paginationHost = null;
+    this.currentPage = 0;
+    this.contentEl.empty();
+  }
 
   changed() { this.requestSave(); this.render(); }
 
@@ -1663,11 +1692,13 @@ class SheetView extends TextFileView {
     if (!this.sheet) {
       root.createDiv({ cls: 'osheet-error', text: `This sheet file could not be read${this.error ? ': ' + this.error.message : ''}. The file has not been changed.` });
       this.bodyHost = null;
+      this.paginationHost = null;
       return;
     }
     this.renderToolbar(root);
     if (this.showFilters) this.renderFilters(root);
     this.bodyHost = root.createDiv('osheet-body');
+    this.paginationHost = root.createDiv('osheet-pagination-host');
     this.renderBody();
     if (keep) { this.bodyHost.scrollTop = keep.t; this.bodyHost.scrollLeft = keep.l; }
   }
@@ -1677,6 +1708,7 @@ class SheetView extends TextFileView {
     if (!host) return;
     const keep = { t: host.scrollTop, l: host.scrollLeft };
     host.empty();
+    if (this.paginationHost) this.paginationHost.empty();
     const allRows = Logic.visibleRows(this.sheet);
     if (this.sheet.view.type === 'metrics') {
       this.renderMetrics(host, allRows);
@@ -1693,7 +1725,7 @@ class SheetView extends TextFileView {
       case 'calendar': this.renderCalendar(host, page.rows); break;
       default: this.renderTable(host, page.rows, page.startIndex);
     }
-    if (page.total) this.renderPagination(host, page);
+    if (page.total && this.paginationHost) this.renderPagination(this.paginationHost, page);
     host.scrollTop = keep.t; host.scrollLeft = keep.l;
   }
 
@@ -1713,15 +1745,21 @@ class SheetView extends TextFileView {
     on(sizeSelect, 'change', () => {
       this.sheet.view.pageSize = Number(sizeSelect.value);
       this.currentPage = 0;
+      if (this.bodyHost) this.bodyHost.scrollTop = 0;
       this.changed();
     });
+    const goToPage = (nextPage) => {
+      this.currentPage = nextPage;
+      if (this.bodyHost) this.bodyHost.scrollTop = 0;
+      this.renderBody();
+    };
     const previous = controls.createEl('button', {
       text: 'Previous',
       cls: 'osheet-btn',
       attr: { type: 'button', 'aria-label': 'Previous page' },
     });
     previous.disabled = page.page === 0;
-    on(previous, 'click', () => { this.currentPage = page.page - 1; this.renderBody(); });
+    on(previous, 'click', () => goToPage(page.page - 1));
     controls.createSpan({
       cls: 'osheet-pagination-page',
       text: `Page ${page.page + 1} of ${page.pageCount}`,
@@ -1732,7 +1770,7 @@ class SheetView extends TextFileView {
       attr: { type: 'button', 'aria-label': 'Next page' },
     });
     next.disabled = page.page >= page.pageCount - 1;
-    on(next, 'click', () => { this.currentPage = page.page + 1; this.renderBody(); });
+    on(next, 'click', () => goToPage(page.page + 1));
   }
 
   renderToolbar(root) {
@@ -2231,9 +2269,32 @@ class SheetView extends TextFileView {
         const drawUrl = () => {
           host.empty();
           const value = row.cells[col.id];
-          if (!value) { edit(); return; }
           const box = host.createDiv('osheet-linkcell');
           const url = websiteUrl(value);
+          if (isWebsiteColumn(col)) {
+            const globe = box.createEl('button', {
+              cls: 'osheet-icon-btn osheet-website-globe',
+              attr: {
+                type: 'button',
+                'aria-label': 'Open Website; right-click to edit',
+                title: 'Click to open; Right-click to edit',
+              },
+            });
+            setIcon(globe, 'globe');
+            on(globe, 'click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (url) openExternal(url);
+              else edit();
+            });
+            on(globe, 'contextmenu', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              edit();
+            });
+            return;
+          }
+          if (!value) { edit(); return; }
           if (url) {
             const label = this.websiteDisplayLabel(row, col, value);
             const a = box.createEl('a', {
@@ -2265,9 +2326,16 @@ class SheetView extends TextFileView {
           attr: { min: '0', step: '0.01', 'aria-label': `${col.name} maximum NZD`, placeholder: 'Max' },
         });
         box.createSpan({ cls: 'osheet-muted osheet-money-currency', text: 'NZD' });
+        const note = box.createEl('input', {
+          type: 'text',
+          cls: 'osheet-input osheet-money-note',
+          value: range.note,
+          attr: { 'aria-label': `${col.name} note`, placeholder: 'Note' },
+        });
         const save = () => {
           const minValue = min.value.trim() ? Number(min.value) : null;
           const maxValue = max.value.trim() ? Number(max.value) : null;
+          const noteValue = note.value.trim();
           if ((minValue != null && !Number.isFinite(minValue)) || (maxValue != null && !Number.isFinite(maxValue))) {
             new Notice('Enter valid numeric salary amounts.');
             return;
@@ -2280,10 +2348,13 @@ class SheetView extends TextFileView {
             new Notice('Minimum salary cannot exceed maximum salary.');
             return;
           }
-          commit(minValue == null && maxValue == null ? '' : { min: minValue, max: maxValue }, true);
+          commit(minValue == null && maxValue == null && !noteValue
+            ? ''
+            : { min: minValue, max: maxValue, note: noteValue }, true);
         };
         on(min, 'change', save);
         on(max, 'change', save);
+        on(note, 'change', save);
       } else if (col.type === 'date') {
         const inp = host.createEl('input', { type: 'date', cls: 'osheet-input', value: val || '' });
         on(inp, 'change', () => commit(inp.value, true));

@@ -87,6 +87,7 @@ class FakeElement {
   addEventListener(event, callback) { this.listeners[event] = callback; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addClass(name) { this.className += ` ${name}`; }
+  focus() { this.focused = true; }
   setCssStyles(styles) { Object.assign(this.style, styles); return this; }
   findAll(className) {
     return this.children.flatMap((child) => [
@@ -112,13 +113,18 @@ test('pagination slices filtered rows and clamps the current page', () => {
   });
   const view = makeView(sheet);
   view.bodyHost = new FakeElement('div');
+  view.paginationHost = new FakeElement('div');
   view.currentPage = 100;
   let displayedRows, displayedOffset, pagination;
   view.renderTable = (host, pageRows, offset) => {
     displayedRows = pageRows;
     displayedOffset = offset;
   };
-  view.renderPagination = (host, page) => { pagination = page; };
+  const renderPagination = view.renderPagination;
+  view.renderPagination = (host, page) => {
+    pagination = page;
+    renderPagination.call(view, host, page);
+  };
 
   view.renderBody();
 
@@ -127,6 +133,8 @@ test('pagination slices filtered rows and clamps the current page', () => {
   assert.equal(pagination.pageCount, 3);
   assert.equal(displayedOffset, 20);
   assert.deepEqual(displayedRows.map((item) => item.id), Array.from({ length: 10 }, (_, index) => `row-${40 + index * 2}`));
+  assert.equal(view.bodyHost.findAll('osheet-pagination').length, 0);
+  assert.equal(view.paginationHost.findAll('osheet-pagination').length, 1);
   assert.equal(Logic.normalize({ columns: [], rows: [] }).view.pageSize, 25);
 });
 
@@ -336,10 +344,20 @@ test('Website display can use a selected field as link text without changing sto
 
   const cell = new FakeElement('div');
   view.cellEditor(cell, sheet.rows[0], websiteCol, { onChange() {} });
-  const tableLink = cell.findAll('osheet-link')[0];
-  assert.equal(tableLink.text(), 'Software Engineer');
-  tableLink.listeners.click({ preventDefault() {}, stopPropagation() {} });
+  const globe = cell.findAll('osheet-website-globe')[0];
+  assert.equal(globe.iconId, 'globe');
+  assert.equal(globe.attributes['aria-label'], 'Open Website; right-click to edit');
+  globe.listeners.click({ preventDefault() {}, stopPropagation() {}, altKey: false });
   assert.equal(obsidian.openedExternal, 'https://careers.company.com/job/123');
+  let contextMenuPrevented = false, contextMenuStopped = false;
+  globe.listeners.contextmenu({
+    preventDefault() { contextMenuPrevented = true; },
+    stopPropagation() { contextMenuStopped = true; },
+  });
+  assert.equal(contextMenuPrevented, true);
+  assert.equal(contextMenuStopped, true);
+  const urlInput = cell.findAll('osheet-input')[0];
+  assert.equal(urlInput.value, 'https://careers.company.com/job/123');
   assert.equal(sheet.rows[0].cells.role, 'Software Engineer');
   assert.equal(sheet.rows[0].cells.website, 'https://careers.company.com/job/123');
 
@@ -366,6 +384,32 @@ test('Website display can use a selected field as link text without changing sto
   assert.equal(view.changeCount, 2);
 });
 
+test('Salary range parsing, editing, and display preserve a free-form note', () => {
+  const raw = '$200,000-$220,000 + super + (significant) ESOP';
+  const salary = Logic.convert(raw, 'text', 'money');
+  assert.deepEqual(salary, {
+    min: 200000,
+    max: 220000,
+    note: '+ super + (significant) ESOP',
+  });
+  assert.ok(Logic.cellText({ type: 'money' }, salary).endsWith(' + super + (significant) ESOP'));
+  const inferred = prepareCsvImport(parseCsvText(`Salary\n"${raw}"`), null);
+  assert.equal(inferred.columns[0].type, 'money');
+  assert.deepEqual(inferred.rows[0].cells[inferred.columns[0].id], salary);
+
+  const column = { id: 'salary', name: 'Salary', type: 'money' };
+  const row = { id: 'salary-row', cells: { salary } };
+  const view = makeView(Logic.normalize({ columns: [column], rows: [row] }));
+  const editor = new FakeElement('div');
+  view.cellEditor(editor, row, column, { onChange() {} });
+  assert.deepEqual(editor.findAll('osheet-money-input').map((input) => input.value), ['200000', '220000']);
+  const note = editor.findAll('osheet-money-note')[0];
+  assert.equal(note.value, '+ super + (significant) ESOP');
+  note.value = '+ super';
+  note.listeners.change();
+  assert.equal(row.cells.salary.note, '+ super');
+});
+
 test('CSV parser and serializer preserve quotes, newlines, URLs, links, dates, and list values', () => {
   const sheet = Logic.normalize({
     columns: [
@@ -385,7 +429,7 @@ test('CSV parser and serializer preserve quotes, newlines, URLs, links, dates, a
           website: 'https://careers.example.com/jobs/1?a=2&b=3',
           note: 'Hiring.canvas#node-1',
           date: '2026-11-30',
-          salary: { min: 90000, max: 110000 },
+          salary: { min: 90000, max: 110000, note: '+ super' },
         },
       },
       { id: 'row-2', cells: { company: 'Filtered row' } },
@@ -402,7 +446,7 @@ test('CSV parser and serializer preserve quotes, newlines, URLs, links, dates, a
   assert.equal(parsed.rows[0][2], sheet.rows[0].cells.website);
   assert.equal(parsed.rows[0][3], sheet.rows[0].cells.note);
   assert.equal(parsed.rows[0][4], '2026-11-30');
-  assert.deepEqual(JSON.parse(parsed.rows[0][5]), { min: 90000, max: 110000 });
+  assert.deepEqual(JSON.parse(parsed.rows[0][5]), { min: 90000, max: 110000, note: '+ super' });
   assert.equal(encodeCsvList(sheet.rows[0].cells.skills), parsed.rows[0][1]);
   const duplicateHeaders = parseCsvText('Name,Name,\r\nA,B,C');
   assert.deepEqual(duplicateHeaders.headers, ['Name', 'Name (2)', 'Column 3']);

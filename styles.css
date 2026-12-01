@@ -85,7 +85,8 @@
 .osheet-cell .osheet-input { box-sizing: border-box; }
 .osheet-empty-row { padding: 20px !important; text-align: center !important; color: var(--text-muted); }
 .osheet-foot-add { margin-top: 8px; }
-.osheet-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 16px 8px 8px; }
+.osheet-pagination-host { flex: 0 0 auto; position: sticky; bottom: 0; z-index: 4; background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); }
+.osheet-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px; }
 .osheet-pagination-count, .osheet-pagination-page { color: var(--text-muted); font-size: var(--font-ui-small); }
 .osheet-pagination-size-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--font-ui-small); }
 .osheet-pagination-size { min-width: 68px; width: auto; }
@@ -103,8 +104,11 @@
 /* link cell */
 .osheet-linkcell { display: flex; align-items: center; gap: 2px; padding: 0 6px; min-height: 30px; min-width: 0; overflow: hidden; }
 .osheet-linkcell .osheet-input { flex: 1 1 0; min-width: 0; }
-.osheet-money-range { display: flex; align-items: center; gap: 3px; padding: 0 4px; min-height: 30px; }
+.osheet-website-globe { display: inline-flex; align-items: center; justify-content: center; width: 24px; min-width: 24px; padding: 0; }
+.osheet-website-globe svg { width: 16px; height: 16px; }
+.osheet-money-range { display: flex; align-items: center; gap: 3px; padding: 0 4px; min-height: 30px; min-width: 0; }
 .osheet-money-input { flex: 1 1 0; min-width: 0; height: 26px; padding: 0 4px; }
+.osheet-money-note { flex: 2 1 0; min-width: 0; height: 26px; padding: 0 4px; }
 .osheet-money-currency { font-size: var(--font-ui-smaller); }
 .osheet-link { color: var(--link-color); cursor: pointer; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .osheet-link:hover { text-decoration: underline; }

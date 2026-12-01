@@ -3,7 +3,7 @@
 
 # Sheet Views | Obsidian Plugin
 
-[`Version 0.3.0`](https://github.com/arzen1kos/obsidian-sheet-view/wiki/Home/088b058a7298cc6dcaac0c89bd2fa9534d053607)
+[`Version 0.3.5`](https://github.com/arzen1kos/obsidian-sheet-view/wiki/Home/31be555f3e85a319eed41a77e8979c7f41d95c47)
 
 Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows, metrics, canvas-node linking, configurable view layouts, and table, gallery, kanban, and calendar views.
 
@@ -12,6 +12,95 @@ Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows
 ---
 
 ## ◆ Features
+
+<details>
+<summary>What's new in <code>v0.3.5</code>?</summary>
+<h4>Data Management</h4>
+<ul>
+  <li>CSV import support</li>
+  <li>CSV export support</li>
+  <li>CSV header row detection</li>
+  <li>Column matching during import</li>
+  <li>Import column mapping wizard</li>
+  <li>Import column exclusion options</li>
+  <li>Automatic new-column creation</li>
+  <li>Improved type preservation during imports</li>
+</ul>
+
+<h4>Performance</h4>
+<ul>
+  <li>Pagination support for large sheets</li>
+  <li>Configurable page size</li>
+  <li>Default page size of 25 rows</li>
+  <li>Pagination applies after filtering</li>
+  <li>Improved rendering performance for large datasets</li>
+  <li>Reduced DOM load for large job-tracking sheets</li>
+</ul>
+
+<h4>Website Field Improvements</h4>
+<ul>
+  <li>Website column now uses a compact globe icon</li>
+  <li>Click to open link</li>
+  <li>Right-click to edit URL</li>
+  <li>Optional display-name mapping</li>
+  <li>Display labels can be sourced from another column (e.g. Role)</li>
+  <li>Falls back to URL when the mapped value is empty</li>
+  <li>Stored URLs remain unchanged</li>
+</ul>
+
+<h4>Table Improvements</h4>
+<ul>
+  <li>Fixed Website column sizing behaviour</li>
+  <li>Website cells can now shrink correctly</li>
+  <li>Long URLs no longer force table expansion</li>
+  <li>Pagination controls moved to a dedicated table footer</li>
+  <li>Footer remains separate from horizontal table scrolling</li>
+</ul>
+
+<h4>Salary Field Improvements</h4>
+
+<p>
+  Salary fields now support structured compensation formats.
+</p>
+
+<p>Example:</p>
+
+<pre><code>$200,000 - $220,000 + super + ESOP</code></pre>
+
+<p>Stored internally as:</p>
+
+<ul>
+  <li>Minimum Salary</li>
+  <li>Maximum Salary</li>
+  <li>Compensation Notes</li>
+</ul>
+
+<p>Supports:</p>
+
+<ul>
+  <li>Fixed salaries</li>
+  <li>Salary ranges</li>
+  <li>Superannuation notes</li>
+  <li>Equity / ESOP notes</li>
+  <li>Additional compensation details</li>
+</ul>
+
+<h4>URL &amp; Link Rendering</h4>
+<ul>
+  <li>Improved Website display handling</li>
+  <li>Consistent behaviour across all views</li>
+  <li>Better handling of long URLs</li>
+  <li>Improved link accessibility</li>
+</ul>
+
+<h4>Canvas Integration</h4>
+<ul>
+  <li>Canvas node linking</li>
+  <li>Custom node labels</li>
+  <li>Existing link remapping preserved</li>
+  <li>Canvas workflows remain fully backward compatible</li>
+</ul>
+</details>
 
 ### ◧ Multiple Database Views
 
@@ -27,7 +116,7 @@ All views operate on the same underlying sheet and stay synchronised.
 
 ### Pagination
 
-Table, Gallery, Kanban, List, and Calendar views show 25 filtered and sorted entries per page by default. Choose 10, 25, 50, 100, or 250 entries per page; the page size is saved with the sheet. Metrics continue to use all rows matching the current filters.
+Table, Gallery, Kanban, List, and Calendar views show 25 filtered and sorted entries per page by default. Choose 10, 25, 50, 100, or 250 entries per page; the page size is saved with the sheet. Pagination stays in the view footer, outside the horizontally scrolling content. Metrics continue to use all rows matching the current filters.
 
 ### CSV Import and Export
 
@@ -44,10 +133,10 @@ Supported field types:
 - List (single)
 - List (multiple)
 - Date
-
-Table columns can be resized, and the Website column can be narrowed to 40 px with the remaining URL text clipped.
 - Salary Range (NZD)
 - Obsidian Link
+
+Salary ranges store minimum, maximum, and a free-form note, for example `$200,000 - $220,000 + super + ESOP`. The Website column uses a globe icon: click to open its URL, or right-click to edit it. Table columns can be resized.
 
 Columns can be:
 
@@ -80,7 +169,7 @@ New sheets are pre-configured with a practical job-tracking schema:
 | Location | List (single) |
 | Job Type | List (single) |
 | Mode | List (single) |
-| Salary | Salary Range (NZD) |
+| Salary | Salary range with note (NZD) |
 | Contacts | Text |
 | Tech Stack | List (multiple) |
 | Note | Canvas Node Link |
