@@ -53,7 +53,6 @@
 .osheet-table th, .osheet-table td { border: 1px solid var(--background-modifier-border); padding: 0; text-align: left; vertical-align: middle; }
 .osheet-table thead th { position: sticky; top: -12px; z-index: 2; background: var(--background-secondary); font-weight: var(--font-semibold); font-size: var(--font-ui-small); }
 .osheet-th { cursor: pointer; min-width: 80px; position: relative; }
-.osheet-table .osheet-th-website, .osheet-table .osheet-cell-website { min-width: 40px; }
 .osheet-th:hover { background: var(--background-modifier-hover); }
 .osheet-th-inner { display: flex; gap: 6px; align-items: center; padding: 6px 8px; }
 .osheet-resize-handle { position: absolute; z-index: 3; top: 0; right: -4px; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
@@ -104,8 +103,12 @@
 /* link cell */
 .osheet-linkcell { display: flex; align-items: center; gap: 2px; padding: 0 6px; min-height: 30px; min-width: 0; overflow: hidden; }
 .osheet-linkcell .osheet-input { flex: 1 1 0; min-width: 0; }
-.osheet-website-globe { display: inline-flex; align-items: center; justify-content: center; width: 24px; min-width: 24px; padding: 0; }
-.osheet-website-globe svg { width: 16px; height: 16px; }
+.osheet-website-cell { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; }
+.osheet-website-icon, .osheet-canvas-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; min-width: 16px; height: 16px; color: var(--text-muted); }
+.osheet-website-icon svg, .osheet-canvas-icon svg { width: 16px; height: 16px; }
+.osheet-website-url { display: block; flex: 1 1 auto; max-width: 100%; min-width: 0; overflow: hidden; color: var(--link-color); text-align: left; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%); cursor: pointer; }
+.osheet-website-url:hover { text-decoration: underline; }
+.osheet-website-edit { background: transparent; border: 0; box-shadow: none; padding: 0; }
 .osheet-money-range { display: flex; align-items: center; gap: 3px; padding: 0 4px; min-height: 30px; min-width: 0; }
 .osheet-money-input { flex: 1 1 0; min-width: 0; height: 26px; padding: 0 4px; }
 .osheet-money-note { flex: 2 1 0; min-width: 0; height: 26px; padding: 0 4px; }
@@ -113,6 +116,9 @@
 .osheet-link { color: var(--link-color); cursor: pointer; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .osheet-link:hover { text-decoration: underline; }
 .osheet-link.is-unresolved { color: var(--text-muted); text-decoration: line-through; }
+.osheet-canvas-link { display: inline-flex; align-items: center; gap: 5px; }
+.osheet-canvas-icon { flex: 0 0 16px; }
+.osheet-link-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* cards */
 .osheet-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }

@@ -480,7 +480,7 @@ const Logic = {
       if (!TYPE_LABEL[c.type]) c.type = 'text';
       if (c.width != null) {
         const width = Number(c.width);
-        if (Number.isFinite(width)) c.width = Math.max(isWebsiteColumn(c) ? 40 : 80, Math.min(1200, width));
+        if (Number.isFinite(width)) c.width = Math.max(80, Math.min(1200, width));
         else delete c.width;
       } else {
         delete c.width;
@@ -532,6 +532,7 @@ const Logic = {
       }
       if (viewName === 'website') {
         if (config.displayColumnId != null && !d.columns.some((col) => col.id === config.displayColumnId)) config.displayColumnId = null;
+        if (typeof config.roleCompanyLabel !== 'boolean') config.roleCompanyLabel = true;
         return;
       }
       ['visibleFields', 'fieldOrder', 'datePriority'].forEach((key) => {
@@ -823,41 +824,6 @@ class ConfirmModal extends Modal {
     const foot = this.contentEl.createDiv('osheet-modal-foot');
     on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
     on(foot.createEl('button', { text: this.cta, cls: 'mod-warning' }), 'click', () => { this.close(); this.onConfirm(); });
-  }
-  onClose() { this.contentEl.empty(); }
-}
-
-class WebsiteDisplayModal extends Modal {
-  constructor(view) {
-    super(view.app);
-    this.view = view;
-  }
-  onOpen() {
-    const sheet = this.view.sheet;
-    this.titleEl.setText('Website link display name');
-    this.contentEl.createEl('p', {
-      cls: 'osheet-muted',
-      text: 'Choose a column to use as the Website link text. Empty values fall back to the URL.',
-    });
-    const select = this.contentEl.createEl('select', {
-      cls: 'osheet-select',
-      attr: { 'aria-label': 'Website link display name column' },
-    });
-    select.createEl('option', { text: 'Use Website URL', value: '' });
-    sheet.columns.filter((col) => !(col.type === 'url' && col.name.trim().toLowerCase() === 'website'))
-      .forEach((col) => select.createEl('option', { text: col.name, value: col.id }));
-    const config = sheet.view.config.website;
-    select.value = config && config.displayColumnId || '';
-
-    const foot = this.contentEl.createDiv('osheet-modal-foot');
-    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
-    on(foot.createEl('button', { text: 'Save', cls: 'mod-cta' }), 'click', () => {
-      const selected = sheet.columns.find((col) => col.id === select.value);
-      if (selected) sheet.view.config.website = { displayColumnId: selected.id };
-      else delete sheet.view.config.website;
-      this.close();
-      this.view.changed();
-    });
   }
   onClose() { this.contentEl.empty(); }
 }
@@ -2166,12 +2132,72 @@ class SheetView extends TextFileView {
     return c ? Logic.cellText(c, row.cells[c.id]) : '';
   }
 
-  websiteDisplayLabel(row, col, value) {
-    if (col.type !== 'url' || col.name.trim().toLowerCase() !== 'website') return String(value == null ? '' : value);
+  websiteDisplayText(row, value) {
     const config = this.sheet.view.config.website;
-    const displayCol = config && this.sheet.columns.find((item) => item.id === config.displayColumnId);
-    const label = displayCol && Logic.cellText(displayCol, row.cells[displayCol.id]).trim();
+    if (config && config.roleCompanyLabel === false) return String(value == null ? '' : value);
+    const fieldValue = (name) => {
+      const col = this.sheet.columns.find((item) => item.name.trim().toLowerCase() === name);
+      return col ? Logic.cellText(col, row.cells[col.id]).trim() : '';
+    };
+    const label = [fieldValue('role'), fieldValue('company')].filter(Boolean).join(' - ');
     return label || String(value == null ? '' : value);
+  }
+
+  renderWebsiteCell(host, value, onEdit, displayText) {
+    const rawText = String(value == null ? '' : value);
+    const url = websiteUrl(value);
+    const text = url && displayText ? displayText : rawText;
+    const cell = host.createDiv('osheet-website-cell');
+    const icon = cell.createSpan('osheet-website-icon');
+    setIcon(icon, 'globe');
+    const control = url
+      ? cell.createEl('a', {
+        cls: 'osheet-website-url',
+        text: text,
+        attr: { href: url, target: '_blank', rel: 'noopener noreferrer', title: text },
+      })
+      : cell.createEl('button', {
+        cls: 'osheet-website-url osheet-website-edit',
+        text: text || 'Add URL',
+        attr: { type: 'button', 'aria-label': text ? 'Edit invalid Website URL' : 'Add Website URL' },
+      });
+    on(control, 'click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (url) openExternal(url);
+      else onEdit();
+    });
+    on(control, 'contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onEdit();
+    });
+    return cell;
+  }
+
+  renderCanvasLink(host, row, col, value, onSave) {
+    const exists = !!(this.app && this.app.vault && this.app.vault.getAbstractFileByPath(splitLink(value).path));
+    const link = host.createEl('a', {
+      cls: `osheet-link osheet-canvas-link${exists ? '' : ' is-unresolved'}`,
+      attr: { title: String(value) },
+    });
+    setIcon(link.createSpan('osheet-canvas-icon'), 'file-text');
+    link.createSpan({ cls: 'osheet-link-label', text: linkLabel(value) });
+    on(link, 'click', (e) => { e.preventDefault(); e.stopPropagation(); this.openLink(value, e); });
+    on(link, 'contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.editNoteLink(row, col, value, onSave);
+    });
+    return link;
+  }
+
+  editNoteLink(row, col, value, onSave) {
+    new NoteSuggestModal(this.app, (target) => {
+      const current = splitLink(value), selected = splitLink(target);
+      const initialLabel = current.path === selected.path && current.nodeId === selected.nodeId ? current.displayLabel : '';
+      new LinkDisplayModal(this.app, target, initialLabel, onSave).open();
+    }).open();
   }
 
   applicationTitle(row) {
@@ -2213,10 +2239,16 @@ class SheetView extends TextFileView {
     menu.addItem((i) => i.setTitle('Sort descending').setIcon('arrow-down').setChecked(!!sorted('desc')).onClick(() => { v.sort = { colId: col.id, dir: 'desc' }; v.sortStale = false; this.changed(); }));
     if (v.sort && v.sort.colId === col.id) menu.addItem((i) => i.setTitle('Clear sort').onClick(() => { v.sort = null; v.sortStale = false; this.changed(); }));
     menu.addItem((i) => i.setTitle('Filter by this column').setIcon('filter').onClick(() => this.addFilter(col.id)));
-    if (col.type === 'url' && col.name.trim().toLowerCase() === 'website') {
-      menu.addItem((i) => i.setTitle('Customize display name…').setIcon('type').onClick(() => {
-        new WebsiteDisplayModal(this).open();
-      }));
+    if (isWebsiteColumn(col)) {
+      const websiteConfig = v.config.website || {};
+      menu.addItem((i) => i.setTitle('Display Role - Company as link text')
+        .setChecked(websiteConfig.roleCompanyLabel !== false)
+        .onClick(() => {
+          v.config.website = Object.assign({}, websiteConfig, {
+            roleCompanyLabel: websiteConfig.roleCompanyLabel === false,
+          });
+          this.changed();
+        }));
     }
     if (col.type === 'select' || col.type === 'list') {
       menu.addItem((i) => i.setTitle('Edit options…').setIcon('list').onClick(() => {
@@ -2269,37 +2301,21 @@ class SheetView extends TextFileView {
         const drawUrl = () => {
           host.empty();
           const value = row.cells[col.id];
-          const box = host.createDiv('osheet-linkcell');
           const url = websiteUrl(value);
           if (isWebsiteColumn(col)) {
-            const globe = box.createEl('button', {
-              cls: 'osheet-icon-btn osheet-website-globe',
-              attr: {
-                type: 'button',
-                'aria-label': 'Open Website; right-click to edit',
-                title: 'Click to open; Right-click to edit',
-              },
-            });
-            setIcon(globe, 'globe');
-            on(globe, 'click', (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (url) openExternal(url);
-              else edit();
-            });
-            on(globe, 'contextmenu', (e) => {
-              e.preventDefault();
-              e.stopPropagation();
+            if (opts.forceWebsiteEdit) {
               edit();
-            });
+              return;
+            }
+            this.renderWebsiteCell(host, value, edit, this.websiteDisplayText(row, value));
             return;
           }
           if (!value) { edit(); return; }
+          const box = host.createDiv('osheet-linkcell');
           if (url) {
-            const label = this.websiteDisplayLabel(row, col, value);
             const a = box.createEl('a', {
               cls: 'osheet-link',
-              text: label,
+              text: String(value),
               attr: { href: url, target: '_blank', rel: 'noopener noreferrer', title: String(value) },
             });
             on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); openExternal(url); });
@@ -2395,22 +2411,13 @@ class SheetView extends TextFileView {
         on(box, 'click', () => new ListModal(this.app, col, items, (vals) => { commit(vals); draw(); }).open());
       } else if (col.type === 'link') {
         const box = host.createDiv('osheet-linkcell');
-        if (val) {
-          // const exists = !!this.app.vault.getAbstractFileByPath(val);
-          const exists = !!this.app.vault.getAbstractFileByPath(splitLink(val).path);
-          const a = box.createEl('a', { cls: 'osheet-link' + (exists ? '' : ' is-unresolved'), text: linkLabel(val), attr: { title: String(val) } });
-          on(a, 'click', (e) => { e.preventDefault(); this.openLink(val, e); });
-        }
+        if (val) this.renderCanvasLink(box, row, col, val, (link) => { commit(link); draw(); });
         const pick = box.createEl('button', {
           text: val ? '✎' : 'Link…',
           cls: 'osheet-icon-btn',
           attr: { 'aria-label': val ? 'Edit linked note, canvas, or canvas node' : 'Link existing note, canvas, or canvas node' },
         });
-        on(pick, 'click', () => new NoteSuggestModal(this.app, (target) => {
-          const current = splitLink(val), selected = splitLink(target);
-          const initialLabel = current.path === selected.path && current.nodeId === selected.nodeId ? current.displayLabel : '';
-          new LinkDisplayModal(this.app, target, initialLabel, (link) => { commit(link); draw(); }).open();
-        }).open());
+        on(pick, 'click', () => this.editNoteLink(row, col, val, (link) => { commit(link); draw(); }));
         if (val) {
           const clr = box.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Clear link' } });
           on(clr, 'click', () => { commit(''); draw(); });
@@ -2427,16 +2434,27 @@ class SheetView extends TextFileView {
         chip.style.setProperty('--osheet-option-color', optionColor(col, t));
       });
     } else if (col.type === 'link') {
-      const a = host.createEl('a', { cls: 'osheet-link', text: linkLabel(val), attr: { title: String(val) } });
-      on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); this.openLink(val, e); });
+      this.renderCanvasLink(host, row, col, val, (link) => {
+        row.cells[col.id] = link;
+        this.changed();
+      });
     } else if (col.type === 'url') {
+      if (isWebsiteColumn(col)) {
+        let websiteCell;
+        websiteCell = this.renderWebsiteCell(host, val, () => {
+          this.cellEditor(websiteCell, row, col, {
+            onChange: (lite) => (lite ? this.lite() : this.changed()),
+            forceWebsiteEdit: true,
+          });
+        }, row ? this.websiteDisplayText(row, val) : '');
+        return;
+      }
       const url = websiteUrl(val);
       if (!url) {
         host.createSpan({ cls: 'osheet-card-text', text: String(val) });
         return;
       }
-      const label = row ? this.websiteDisplayLabel(row, col, val) : String(val);
-      const a = host.createEl('a', { cls: 'osheet-link', text: label, attr: { href: url, target: '_blank', rel: 'noopener noreferrer', title: String(val) } });
+      const a = host.createEl('a', { cls: 'osheet-link', text: String(val), attr: { href: url, target: '_blank', rel: 'noopener noreferrer', title: String(val) } });
       on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); openExternal(url); });
     } else {
       host.createSpan({ cls: 'osheet-card-text', text: Logic.cellText(col, val) });
@@ -2462,7 +2480,7 @@ class SheetView extends TextFileView {
     const columnElements = new Map();
     s.columns.forEach((col) => {
       const el = colgroup.createEl('col');
-      el.style.width = `${col.width || 170}px`;
+      el.style.width = `${col.width || (isWebsiteColumn(col) ? 150 : 170)}px`;
       columnElements.set(col.id, el);
     });
     colgroup.createEl('col').style.width = '36px';
@@ -2470,7 +2488,8 @@ class SheetView extends TextFileView {
     hr.createEl('th', { cls: 'osheet-rownum' });
     s.columns.forEach((col) => {
       const websiteColumn = isWebsiteColumn(col);
-      const minWidth = websiteColumn ? 40 : 80;
+      const minWidth = 80;
+      const defaultWidth = websiteColumn ? 150 : 170;
       const th = hr.createEl('th', { cls: `osheet-th${websiteColumn ? ' osheet-th-website' : ''}` });
       th.setAttribute('draggable', 'true');
       const inner = th.createDiv('osheet-th-inner');
@@ -2527,7 +2546,7 @@ class SheetView extends TextFileView {
           'aria-label': `Resize ${col.name} column`,
           'aria-valuemin': String(minWidth),
           'aria-valuemax': '1200',
-          'aria-valuenow': String(col.width || 170),
+          'aria-valuenow': String(col.width || defaultWidth),
           tabindex: '0',
           draggable: 'false',
         },
@@ -2543,7 +2562,7 @@ class SheetView extends TextFileView {
         e.preventDefault();
         e.stopPropagation();
         const startX = e.clientX;
-        const startWidth = col.width || th.getBoundingClientRect().width;
+        const startWidth = col.width || defaultWidth;
         resize.setPointerCapture(e.pointerId);
         const move = (event) => setWidth(startWidth + event.clientX - startX);
         const finish = () => {
@@ -2559,7 +2578,7 @@ class SheetView extends TextFileView {
       on(resize, 'keydown', (e) => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
         e.preventDefault();
-        setWidth((col.width || th.getBoundingClientRect().width) + (e.key === 'ArrowRight' ? 10 : -10));
+        setWidth((col.width || defaultWidth) + (e.key === 'ArrowRight' ? 10 : -10));
         this.requestSave();
       });
     });
@@ -3298,7 +3317,7 @@ class SheetViewsPlugin extends Plugin {
 
 module.exports = SheetViewsPlugin;
 module.exports._internals = {
-  Logic, SheetView, RowModal, InterviewModal, ViewConfigModal, MetricsConfigModal, WebsiteDisplayModal, CsvImportModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
+  Logic, SheetView, RowModal, InterviewModal, ViewConfigModal, MetricsConfigModal, CsvImportModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
   parseCsvText, serializeCsv, prepareCsvImport, encodeCsvList, decodeCsvList,
   defaultViewConfig, configuredFieldColumns, configuredDatePriority,
 };

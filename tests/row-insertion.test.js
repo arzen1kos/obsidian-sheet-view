@@ -5,16 +5,36 @@ const Module = require('node:module');
 const test = require('node:test');
 
 class ObsidianStub {}
+class MenuStub {
+  constructor() {
+    this.items = [];
+    obsidian.createdMenus.push(this);
+  }
+  addItem(callback) {
+    const item = {
+      setTitle(title) { this.title = title; return this; },
+      setIcon() { return this; },
+      setChecked(checked) { this.checked = checked; return this; },
+      onClick(handler) { this.handler = handler; return this; },
+    };
+    callback(item);
+    this.items.push(item);
+    return this;
+  }
+  addSeparator() {}
+  showAtMouseEvent() {}
+}
 const obsidian = {
   Plugin: ObsidianStub,
   TextFileView: ObsidianStub,
   Modal: ObsidianStub,
-  Menu: ObsidianStub,
+  Menu: MenuStub,
   Notice: ObsidianStub,
   FuzzySuggestModal: ObsidianStub,
   PluginSettingTab: ObsidianStub,
   Setting: ObsidianStub,
   TFile: ObsidianStub,
+  createdMenus: [],
   setIcon(element, iconId) { element.iconId = iconId; },
   openExternal(url) { obsidian.openedExternal = url; },
 };
@@ -32,7 +52,7 @@ try {
 }
 
 const {
-  Logic, SheetView, InterviewModal, WebsiteDisplayModal, CsvImportModal, ViewConfigModal,
+  Logic, SheetView, InterviewModal, CsvImportModal, ViewConfigModal,
   parseCsvText, serializeCsv, prepareCsvImport, encodeCsvList, decodeCsvList, splitLink, makeLink,
 } = plugin._internals;
 
@@ -162,7 +182,7 @@ test('pagination controls save the selected page size and return to the first pa
   assert.equal(view.changeCount, 1);
 });
 
-test('Website table column can shrink below the standard column minimum', () => {
+test('Website columns use the standard minimum width and remain resizable', () => {
   const sheet = Logic.normalize({
     columns: [
       { id: 'website', name: 'Website', type: 'url', width: 40 },
@@ -175,8 +195,8 @@ test('Website table column can shrink below the standard column minimum', () => 
 
   view.renderTable(host, []);
 
-  assert.deepEqual(sheet.columns.map((col) => col.width), [40, 80]);
-  assert.deepEqual(host.findAll('osheet-resize-handle').map((handle) => handle.attributes['aria-valuemin']), ['40', '80']);
+  assert.deepEqual(sheet.columns.map((col) => col.width), [80, 80]);
+  assert.deepEqual(host.findAll('osheet-resize-handle').map((handle) => handle.attributes['aria-valuemin']), ['80', '80']);
 });
 
 test('inserting between sorted rows materializes the displayed order and marks sort stale', () => {
@@ -314,74 +334,125 @@ test('List view field configuration hides fields only from List rendering', () =
   assert.equal(sheet.rows[0].cells.location, 'Auckland');
 });
 
-test('Website display can use a selected field as link text without changing stored values', () => {
+test('Website cells display Role - Company by default and open the stored URL', () => {
   const sheet = Logic.normalize({
     columns: [
       { id: 'role', name: 'Role', type: 'text' },
+      { id: 'company', name: 'Company', type: 'text' },
       { id: 'website', name: 'Website', type: 'url' },
     ],
     rows: [
-      { id: 'with-role', cells: { role: 'Software Engineer', website: 'https://careers.company.com/job/123' } },
-      { id: 'without-role', cells: { role: '', website: 'https://careers.company.com/job/456' } },
+      { id: 'with-role', cells: { role: 'Software Engineer', company: 'Acme', website: 'https://careers.company.com/job/123' } },
+      { id: 'without-role', cells: { role: '', company: 'Example Co', website: 'https://careers.company.com/job/456' } },
+      { id: 'without-role-or-company', cells: { website: 'https://careers.company.com/job/789' } },
     ],
     view: { config: { website: { displayColumnId: 'role' } } },
   });
   const view = makeView(sheet);
   const websiteCol = sheet.columns.find((col) => col.id === 'website');
+  view.app = {};
 
   const rendered = new FakeElement('div');
   view.renderValue(rendered, websiteCol, sheet.rows[0].cells.website, sheet.rows[0]);
-  const roleLink = rendered.findAll('osheet-link')[0];
-  assert.equal(roleLink.text(), 'Software Engineer');
-  assert.equal(roleLink.attributes.href, 'https://careers.company.com/job/123');
-  assert.equal(roleLink.attributes.title, 'https://careers.company.com/job/123');
+  const websiteLink = rendered.findAll('osheet-website-url')[0];
+  assert.equal(websiteLink.text(), 'Software Engineer - Acme');
+  assert.equal(websiteLink.attributes.href, 'https://careers.company.com/job/123');
   assert.equal(sheet.rows[0].cells.website, 'https://careers.company.com/job/123');
   assert.equal(Logic.parse(JSON.stringify(sheet)).view.config.website.displayColumnId, 'role');
+  assert.equal(Logic.parse(JSON.stringify(sheet)).view.config.website.roleCompanyLabel, true);
 
-  const websiteDisplay = new FakeElement('div');
-  view.renderValue(websiteDisplay, websiteCol, sheet.rows[0].cells.website, sheet.rows[0]);
-  assert.equal(websiteDisplay.findAll('osheet-link')[0].text(), 'Software Engineer');
+  const websiteIcon = rendered.findAll('osheet-website-icon')[0];
+  assert.equal(websiteIcon.iconId, 'globe');
+  let prevented = false;
+  websiteLink.listeners.click({
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, true);
+  assert.equal(obsidian.openedExternal, 'https://careers.company.com/job/123');
 
   const cell = new FakeElement('div');
   view.cellEditor(cell, sheet.rows[0], websiteCol, { onChange() {} });
-  const globe = cell.findAll('osheet-website-globe')[0];
-  assert.equal(globe.iconId, 'globe');
-  assert.equal(globe.attributes['aria-label'], 'Open Website; right-click to edit');
-  globe.listeners.click({ preventDefault() {}, stopPropagation() {}, altKey: false });
-  assert.equal(obsidian.openedExternal, 'https://careers.company.com/job/123');
-  let contextMenuPrevented = false, contextMenuStopped = false;
-  globe.listeners.contextmenu({
-    preventDefault() { contextMenuPrevented = true; },
-    stopPropagation() { contextMenuStopped = true; },
+  const websiteControl = cell.findAll('osheet-website-url')[0];
+  websiteControl.listeners.contextmenu({
+    preventDefault() {},
+    stopPropagation() {},
   });
-  assert.equal(contextMenuPrevented, true);
-  assert.equal(contextMenuStopped, true);
   const urlInput = cell.findAll('osheet-input')[0];
   assert.equal(urlInput.value, 'https://careers.company.com/job/123');
   assert.equal(sheet.rows[0].cells.role, 'Software Engineer');
   assert.equal(sheet.rows[0].cells.website, 'https://careers.company.com/job/123');
 
-  const fallback = new FakeElement('div');
-  view.renderValue(fallback, websiteCol, sheet.rows[1].cells.website, sheet.rows[1]);
-  assert.equal(fallback.findAll('osheet-link')[0].text(), 'https://careers.company.com/job/456');
+  const partial = new FakeElement('div');
+  view.renderValue(partial, websiteCol, sheet.rows[1].cells.website, sheet.rows[1]);
+  assert.equal(partial.findAll('osheet-website-url')[0].text(), 'Example Co');
+  const rawUrlFallback = new FakeElement('div');
+  view.renderValue(rawUrlFallback, websiteCol, sheet.rows[2].cells.website, sheet.rows[2]);
+  assert.equal(rawUrlFallback.findAll('osheet-website-url')[0].text(), 'https://careers.company.com/job/789');
 
-  const modal = Object.create(WebsiteDisplayModal.prototype);
-  modal.view = view;
-  modal.contentEl = new FakeElement('div');
-  modal.titleEl = { setText() {} };
-  modal.close = () => {};
-  modal.onOpen();
-  const options = modal.contentEl.children[1].children;
-  assert.deepEqual(options.map((option) => option.textContent), ['Use Website URL', 'Role']);
-  const select = modal.contentEl.children[1];
-  const save = modal.contentEl.children[2].children[1];
-  select.value = 'role';
-  save.listeners.click();
-  assert.equal(sheet.view.config.website.displayColumnId, 'role');
-  select.value = '';
-  save.listeners.click();
-  assert.equal(sheet.view.config.website, undefined);
+  const preference = new FakeElement('div');
+  view.columnMenu(websiteCol, {});
+  const websiteMenu = obsidian.createdMenus.pop();
+  const displayToggle = websiteMenu.items.find((item) => item.title === 'Display Role - Company as link text');
+  assert.equal(displayToggle.checked, true);
+  displayToggle.handler();
+  assert.equal(sheet.view.config.website.roleCompanyLabel, false);
+  assert.equal(view.changeCount, 1);
+  view.renderValue(preference, websiteCol, sheet.rows[0].cells.website, sheet.rows[0]);
+  assert.equal(preference.findAll('osheet-website-url')[0].text(), 'https://careers.company.com/job/123');
+  view.columnMenu(websiteCol, {});
+  const secondWebsiteMenu = obsidian.createdMenus.pop();
+  const displayToggleAgain = secondWebsiteMenu.items.find((item) => item.title === 'Display Role - Company as link text');
+  assert.equal(displayToggleAgain.checked, false);
+  displayToggleAgain.handler();
+  assert.equal(sheet.view.config.website.roleCompanyLabel, true);
   assert.equal(view.changeCount, 2);
+
+  sheet.rows[1].cells.website = 'not a URL';
+  const invalid = new FakeElement('div');
+  view.renderValue(invalid, websiteCol, sheet.rows[1].cells.website, sheet.rows[1]);
+  assert.equal(invalid.findAll('osheet-website-url')[0].text(), 'not a URL');
+  const invalidControl = invalid.findAll('osheet-website-url')[0];
+  invalidControl.listeners.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(invalid.findAll('osheet-input')[0].value, 'not a URL');
+
+  const empty = new FakeElement('div');
+  sheet.rows[1].cells.website = '';
+  view.renderValue(empty, websiteCol, '', sheet.rows[1]);
+  assert.equal(empty.findAll('osheet-website-url')[0].text(), 'Add URL');
+  empty.findAll('osheet-website-url')[0].listeners.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(empty.findAll('osheet-input')[0].value, '');
+});
+
+test('Canvas links show an icon, open on click, and edit on right-click', () => {
+  const sheet = Logic.normalize({
+    columns: [{ id: 'note', name: 'Note', type: 'link' }],
+    rows: [{ id: 'application', cells: { note: makeLink('Hiring.canvas', 'node-1', 'Interview notes', 'Recruiter Notes') } }],
+  });
+  const view = makeView(sheet);
+  const row = sheet.rows[0], col = sheet.columns[0];
+  const originalLink = makeLink('Hiring.canvas', 'node-1', 'Interview notes', 'Recruiter Notes');
+  view.app = { vault: { getAbstractFileByPath: () => ({}) } };
+  let opened;
+  view.openLink = (value) => { opened = value; };
+  let edited;
+  view.editNoteLink = (editRow, editCol, value, onSave) => {
+    edited = { editRow, editCol, value };
+    onSave(makeLink('Updated.canvas', 'node-2', 'Final round', 'Final Round'));
+  };
+  const host = new FakeElement('div');
+
+  view.renderValue(host, col, row.cells.note, row);
+
+  assert.equal(host.findAll('osheet-canvas-icon')[0].iconId, 'file-text');
+  assert.equal(host.findAll('osheet-link-label')[0].text(), 'Recruiter Notes');
+  const link = host.findAll('osheet-canvas-link')[0];
+  link.listeners.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(opened, originalLink);
+  link.listeners.contextmenu({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(edited, { editRow: row, editCol: col, value: originalLink });
+  assert.equal(row.cells.note, makeLink('Updated.canvas', 'node-2', 'Final round', 'Final Round'));
+  assert.equal(view.changeCount, 1);
 });
 
 test('Salary range parsing, editing, and display preserve a free-form note', () => {

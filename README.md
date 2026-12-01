@@ -3,7 +3,7 @@
 
 # Sheet Views | Obsidian Plugin
 
-[`Version 0.3.5`](https://github.com/arzen1kos/obsidian-sheet-view/wiki/Home/31be555f3e85a319eed41a77e8979c7f41d95c47)
+Version 0.3.7
 
 Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows, metrics, canvas-node linking, configurable view layouts, and table, gallery, kanban, and calendar views.
 
@@ -14,7 +14,7 @@ Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows
 ## ◆ Features
 
 <details>
-<summary>What's new in <code>v0.3.5</code>?</summary>
+<summary>What's new in <code>v0.3.7</code>?</summary>
 <h4>Data Management</h4>
 <ul>
   <li>CSV import support</li>
@@ -39,13 +39,18 @@ Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows
 
 <h4>Website Field Improvements</h4>
 <ul>
-  <li>Website column now uses a compact globe icon</li>
-  <li>Click to open link</li>
-  <li>Right-click to edit URL</li>
-  <li>Optional display-name mapping</li>
-  <li>Display labels can be sourced from another column (e.g. Role)</li>
-  <li>Falls back to URL when the mapped value is empty</li>
-  <li>Stored URLs remain unchanged</li>
+  <li>Website cells show a globe icon; Role - Company link text is enabled by default</li>
+  <li>Toggle Role - Company link text from the Website column menu</li>
+  <li>Click a valid URL to open it; right-click to edit</li>
+  <li>Empty or invalid URLs can be edited with a click</li>
+  <li>Long URLs truncate within a compact, resizable column</li>
+</ul>
+
+<h4>Canvas Link Improvements</h4>
+<ul>
+  <li>Canvas and note links display a note icon before their label</li>
+  <li>Click to open; right-click to edit the existing link</li>
+  <li>Custom Canvas link labels and node navigation are preserved</li>
 </ul>
 
 <h4>Table Improvements</h4>
@@ -136,7 +141,7 @@ Supported field types:
 - Salary Range (NZD)
 - Obsidian Link
 
-Salary ranges store minimum, maximum, and a free-form note, for example `$200,000 - $220,000 + super + ESOP`. The Website column uses a globe icon: click to open its URL, or right-click to edit it. Table columns can be resized.
+Salary ranges store minimum, maximum, and a free-form note, for example `$200,000 - $220,000 + super + ESOP`. Website cells show a globe icon and use Role - Company as link text by default when those fields exist; click to open the stored URL or right-click to edit it. Canvas links display a note icon and support right-click editing. Table columns can be resized.
 
 Columns can be:
 
@@ -329,42 +334,9 @@ Features:
 - Opens externally in your default browser
 - Preserves normal text behaviour for non-URLs
 - Works throughout Table, Gallery, Kanban, and Calendar views
-- Supports custom display names using another column
+- Website link text can use Role - Company or the stored URL
 
-#### Custom URL Display Names
-
-Any Website column can use another column's value as its display label.
-
-Example:
-
-| Role | Website |
-|--------|--------|
-| Software Engineer | https://company.com/job/123 |
-
-Displayed result:
-
-Software Engineer → clickable link to the stored URL
-
-The underlying URL value remains unchanged and continues to support:
-
-- filtering
-- sorting
-- searching
-- metrics
-- grouping
-- exports
-
-To configure:
-
-1. Open Table View.
-2. Click the **Website** column header.
-3. Select **Customize display name...**
-4. Choose a source column (for example **Role**).
-5. Save.
-
-The chosen column will be used as the link text across all renderers.
-
-If the mapped value is empty, the plugin automatically falls back to displaying the URL itself.
+Website cells use `Role - Company` as link text by default when those fields exist; the Website column menu can switch back to displaying the URL. If only one of Role or Company is populated, that value is used, and if neither is populated the URL is shown. The stored URL remains unchanged and available for filtering, sorting, searching, metrics, grouping, and exports. Long text is clipped visually within the resizable column.
 
 ---
 
