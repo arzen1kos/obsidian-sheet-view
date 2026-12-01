@@ -33,7 +33,7 @@ const INTERVIEW_TYPES = [
   'Recruiter Screen', 'Hiring Manager', 'Behavioral (Online)', 'Behavioral (Onsite/Panel)',
   'Technical Screen', 'Coding Challenge', 'Executive/Final', 'Other',
 ];
-const DEFAULT_PRIORITIES = ['High', 'Medium', 'Low'];
+const DEFAULT_PRIORITIES = ['High (Early Career)','High (Closing Soon)','High', 'Medium', 'Medium (Non-Urgent)', 'Low'];
 const DEFAULT_GAPS = ['Citizenship', "Driver's License", 'Experience', 'Junior', 'Location', 'Special Projects', 'Special Tools', 'Advanced AI', 'Late'];
 const DEFAULT_LOCATIONS = ['Christchurch', 'Auckland', 'Otago', 'Wellington', 'North Island', 'South Island', 'Australia', 'International'];
 const DEFAULT_JOB_TYPES = ['Full Time', 'Part Time', 'Contract/Temp', 'Casual/Vacation', 'Internship', 'Expression of Interest'];
