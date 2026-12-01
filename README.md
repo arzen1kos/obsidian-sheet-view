@@ -45,6 +45,7 @@
 ### 📎 Filesystem-aware Artefacts
 
 - Link vault-relative or absolute filesystem files and an optional application folder. Files outside the vault are opened with the operating system.
+- **Notes & Canvas links**: Link existing notes, canvas files, or individual canvas nodes, with optional custom display text. Link targets remain stored as their existing vault paths and node IDs. For a shared-canvas workflow, link each entry to its node and use the existing Category field as lightweight relationship metadata. The plugin does not create canvases or nodes or maintain a separate graph system.
 - Vault folder contents are discovered and refreshed on Obsidian file events. External folders are rescanned when the dashboard refreshes; external filesystem changes do not emit Obsidian Vault events.
 - Job descriptions, CVs, cover letters, assessments, offers, contracts, and note files are represented as generic artefacts. CV and cover-letter versions remain independently accessible.
 - File and folder selection opens the platform's native file chooser. If Obsidian does not expose the selected absolute path (for example on mobile/web), the picker falls back to Obsidian's searchable vault selector.

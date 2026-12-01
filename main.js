@@ -94,16 +94,39 @@ const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate(
 const isEmpty = (v) => v == null || v === '' || (Array.isArray(v) && v.length === 0);
 const asList = (v) => (Array.isArray(v) ? v : isEmpty(v) ? [] : [String(v)]);
 // const linkLabel = (p) => String(p).split('/').pop().replace(/\.md$/i, '');
+const LINK_DISPLAY_MARKER = '|@display:';
+const parseDisplaySuffix = (value) => {
+  const marker = value.lastIndexOf(LINK_DISPLAY_MARKER);
+  if (marker < 0) return { base: value, displayLabel: '' };
+  const encoded = value.slice(marker + LINK_DISPLAY_MARKER.length);
+  let displayLabel = encoded;
+  try { displayLabel = decodeURIComponent(encoded); } catch (_) { /* keep legacy text intact */ }
+  return { base: value.slice(0, marker), displayLabel };
+};
 const splitLink = (v) => {
   const s = String(v), h = s.indexOf('#');
-  if (h < 0) return { path: s, nodeId: null, label: '' };
+  if (h < 0) {
+    const parsed = parseDisplaySuffix(s);
+    return { path: parsed.base, nodeId: null, label: '', displayLabel: parsed.displayLabel };
+  }
   const rest = s.slice(h + 1), bar = rest.indexOf('|');
-  return { path: s.slice(0, h), nodeId: bar < 0 ? rest : rest.slice(0, bar), label: bar < 0 ? '' : rest.slice(bar + 1) };
+  const parsed = parseDisplaySuffix(bar < 0 ? '' : rest.slice(bar + 1));
+  return {
+    path: s.slice(0, h),
+    nodeId: bar < 0 ? rest : rest.slice(0, bar),
+    label: parsed.base,
+    displayLabel: parsed.displayLabel,
+  };
 };
-const makeLink = (path, nodeId, label) =>
-  nodeId ? `${path}#${nodeId}|${String(label || '').replace(/\s+/g, ' ').slice(0, 60)}` : path;
+const makeLink = (path, nodeId, label, displayLabel) => {
+  const nodeLabel = String(label || '').replace(/\s+/g, ' ').slice(0, 60);
+  const base = nodeId ? `${path}#${nodeId}${nodeLabel || displayLabel ? `|${nodeLabel}` : ''}` : path;
+  const display = String(displayLabel || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return display ? `${base}${LINK_DISPLAY_MARKER}${encodeURIComponent(display)}` : base;
+};
 const linkLabel = (v) => {
   const l = splitLink(v);
+  if (l.displayLabel) return l.displayLabel;
   const base = l.path.split('/').pop().replace(/\.(md|canvas)$/i, '');
   return l.nodeId ? `${base} › ${l.label || l.nodeId}` : base;
 };
@@ -520,6 +543,41 @@ class CanvasNodeModal extends FuzzySuggestModal {
   onChooseItem(n) { this.onChoose(n); }
 }
 
+class LinkDisplayModal extends Modal {
+  constructor(app, link, initialLabel, onSubmit) {
+    super(app);
+    this.link = link;
+    this.initialLabel = initialLabel || '';
+    this.onSubmit = onSubmit;
+  }
+  onOpen() {
+    this.titleEl.setText('Link display text');
+    const input = this.contentEl.createEl('input', {
+      type: 'text',
+      cls: 'osheet-input',
+      value: this.initialLabel,
+      placeholder: 'Optional; leave blank for the original name',
+      attr: { 'aria-label': 'Custom link display text' },
+    });
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    const save = foot.createEl('button', { text: 'Save link', cls: 'mod-cta' });
+    on(save, 'click', () => {
+      const target = splitLink(this.link);
+      this.close();
+      this.onSubmit(makeLink(target.path, target.nodeId, target.label, input.value));
+    });
+    on(input, 'keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        save.click();
+      }
+    });
+    input.focus();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
 class NoteSuggestModal extends FuzzySuggestModal {
   constructor(app, onChoose) {
     super(app);
@@ -544,35 +602,6 @@ class NoteSuggestModal extends FuzzySuggestModal {
     }
     this.onChoose(f.path);
   }
-}
-
-class CanvasTargetModal extends FuzzySuggestModal {
-  constructor(app, onChoose) { super(app); this.onChoose = onChoose; this.setPlaceholder('Choose a canvas for the new node…'); }
-  getItems() {
-    return [{ create: true, path: 'Create a new canvas…' }]
-      .concat(this.app.vault.getFiles().filter((file) => file.extension === 'canvas').map((file) => ({ file, path: file.path })));
-  }
-  getItemText(item) { return item.path; }
-  onChooseItem(item) { this.onChoose(item.file || null); }
-}
-
-class CreateCanvasNodeModal extends Modal {
-  constructor(app, onSubmit, initialName) { super(app); this.onSubmit = onSubmit; this.initialName = initialName || ''; }
-  onOpen() {
-    this.titleEl.setText('Create canvas node');
-    const name = this.contentEl.createEl('input', { type: 'text', cls: 'osheet-input', placeholder: 'Canvas file name', value: this.initialName });
-    const text = this.contentEl.createEl('textarea', { cls: 'osheet-textarea', placeholder: 'Canvas node text' });
-    const foot = this.contentEl.createDiv('osheet-modal-foot');
-    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
-    on(foot.createEl('button', { text: 'Create', cls: 'mod-cta' }), 'click', () => {
-      if (!text.value.trim()) { new Notice('Enter text for the canvas node.'); return; }
-      const result = { name: name.value.trim(), text: text.value.trim() };
-      this.close();
-      this.onSubmit(result);
-    });
-    name.focus();
-  }
-  onClose() { this.contentEl.empty(); }
 }
 
 class RowModal extends Modal {
@@ -966,37 +995,6 @@ class SheetView extends TextFileView {
     if (nodeId && f.extension === 'canvas') this.focusCanvasNode(leaf, nodeId);
   }
 
-  async addCanvasNode(file, name, text, onCreated) {
-    try {
-      const id = uid();
-      const node = { id, type: 'text', x: 0, y: 0, width: 280, height: 160, text };
-      if (file) {
-        const data = JSON.parse(await this.app.vault.read(file));
-        if (!data || typeof data !== 'object' || !Array.isArray(data.nodes)) throw new Error('Invalid canvas data');
-        const right = data.nodes.reduce((max, item) => Math.max(max, Number(item.x || 0) + Number(item.width || 0)), 0);
-        node.x = right ? right + 40 : 0;
-        node.y = data.nodes.length ? Number(data.nodes[data.nodes.length - 1].y || 0) : 0;
-        data.nodes.push(node);
-        await this.app.vault.modify(file, JSON.stringify(data, null, 2));
-        onCreated(makeLink(file.path, id, text));
-        new Notice('Canvas node created.');
-        return;
-      }
-
-      const rawName = (name || text.split(/\r?\n/)[0]).trim().slice(0, 60) || 'Canvas';
-      const safeName = rawName.replace(/[\\/:*?"<>|#^[\]]/g, '-').trim() || 'Canvas';
-      const parent = this.file && this.file.parent && this.file.parent.path !== '/' ? `${this.file.parent.path}/` : '';
-      let path = `${parent}${safeName}.canvas`, suffix = 2;
-      while (this.app.vault.getAbstractFileByPath(path)) path = `${parent}${safeName} ${suffix++}.canvas`;
-      await this.app.vault.create(path, JSON.stringify({ nodes: [node], edges: [] }, null, 2));
-      onCreated(makeLink(path, id, text));
-      new Notice('Canvas created with the new node.');
-    } catch (error) {
-      console.error('Sheet Views: could not create canvas node', error);
-      new Notice('Could not create the canvas node. Check the console for details.');
-    }
-  }
-
   // Uses undocumented canvas internals. Check these names in the dev console after Obsidian updates.
   focusCanvasNode(leaf, nodeId, tries = 10) {
     const canvas = leaf.view && leaf.view.canvas;
@@ -1181,13 +1179,15 @@ class SheetView extends TextFileView {
           const a = box.createEl('a', { cls: 'osheet-link' + (exists ? '' : ' is-unresolved'), text: linkLabel(val), attr: { title: String(val) } });
           on(a, 'click', (e) => { e.preventDefault(); this.openLink(val, e); });
         }
-        const pick = box.createEl('button', { text: val ? '✎' : 'Link note…', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Choose note' } });
-        on(pick, 'click', () => new NoteSuggestModal(this.app, (path) => { commit(path); draw(); }).open());
-        const create = box.createEl('button', { text: '+ Canvas node', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Create canvas node' } });
-        on(create, 'click', () => new CanvasTargetModal(this.app, (file) => {
-          new CreateCanvasNodeModal(this.app, ({ name, text }) => {
-            void this.addCanvasNode(file, name, text, (link) => { commit(link); draw(); });
-          }).open();
+        const pick = box.createEl('button', {
+          text: val ? '✎' : 'Link…',
+          cls: 'osheet-icon-btn',
+          attr: { 'aria-label': val ? 'Edit linked note, canvas, or canvas node' : 'Link existing note, canvas, or canvas node' },
+        });
+        on(pick, 'click', () => new NoteSuggestModal(this.app, (target) => {
+          const current = splitLink(val), selected = splitLink(target);
+          const initialLabel = current.path === selected.path && current.nodeId === selected.nodeId ? current.displayLabel : '';
+          new LinkDisplayModal(this.app, target, initialLabel, (link) => { commit(link); draw(); }).open();
         }).open());
         if (val) {
           const clr = box.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Clear link' } });
@@ -1855,4 +1855,4 @@ class SheetViewsPlugin extends Plugin {
 }
 
 module.exports = SheetViewsPlugin;
-module.exports._internals = { Logic, SheetView, RowModal, blankSheet, VIEWS, optionColor };
+module.exports._internals = { Logic, SheetView, RowModal, blankSheet, VIEWS, optionColor, splitLink, makeLink };

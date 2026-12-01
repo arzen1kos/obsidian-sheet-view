@@ -31,7 +31,7 @@ try {
   Module._load = originalLoad;
 }
 
-const { Logic, SheetView } = plugin._internals;
+const { Logic, SheetView, splitLink, makeLink } = plugin._internals;
 
 function makeSheet(rows, options) {
   options = options || {};
@@ -182,4 +182,26 @@ test('gallery cards emphasize company and contact while retaining other fields',
   assert.equal(host.findAll('osheet-gallery-contact')[0].text(), 'Contacts:Ada Recruiter');
   assert.equal(host.findAll('osheet-card-title')[0].text(), 'Engineer');
   assert.ok(host.findAll('osheet-card-field')[0].text().includes('Auckland'));
+});
+
+test('custom link display text preserves note paths and canvas node targets', () => {
+  const linkColumn = { id: 'note', name: 'Note', type: 'link' };
+  const noteLink = makeLink('path/to/note.md', null, '', 'Recruiter Notes');
+  const nodeLink = makeLink('path/to/canvas.canvas', 'node-1', 'Interview notes', 'Recruiter Notes');
+
+  assert.deepEqual(splitLink(noteLink), {
+    path: 'path/to/note.md', nodeId: null, label: '', displayLabel: 'Recruiter Notes',
+  });
+  assert.deepEqual(splitLink(nodeLink), {
+    path: 'path/to/canvas.canvas', nodeId: 'node-1', label: 'Interview notes', displayLabel: 'Recruiter Notes',
+  });
+  assert.equal(Logic.cellText(linkColumn, noteLink), 'Recruiter Notes');
+  assert.equal(Logic.cellText(linkColumn, nodeLink), 'Recruiter Notes');
+});
+
+test('legacy note and canvas node links retain their original display labels', () => {
+  const linkColumn = { id: 'note', name: 'Note', type: 'link' };
+
+  assert.equal(Logic.cellText(linkColumn, 'path/to/note.md'), 'note');
+  assert.equal(Logic.cellText(linkColumn, 'path/to/canvas.canvas#node-1|Interview notes'), 'canvas › Interview notes');
 });
