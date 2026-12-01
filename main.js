@@ -28,7 +28,7 @@ const DEFAULT_PAGE_SIZE = 25;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DEFAULT_CATEGORIES = ['AI', 'Developer', 'QA', 'Helpdesk', 'IoT', 'Cybersecurity', 'General IT', 'Others', 'Retail', 'Project Manager'];
-const DEFAULT_STATUSES = ['Wishlist', 'In Progress', 'Applied', 'Screening', 'Interviewing', 'Offer', 'Accepted', 'Rejected', 'Withdrawn', 'Ghosted', 'Blocked'];
+const DEFAULT_STATUSES = ['ToDo', 'In Progress', 'Applied', 'Screening', 'Interviewing', 'Offer', 'Accepted', 'Rejected', 'Withdrawn', 'Ghosted', 'Blocked'];
 const INTERVIEW_TYPES = [
   'Recruiter Screen', 'Hiring Manager', 'Behavioral (Online)', 'Behavioral (Onsite/Panel)',
   'Technical Screen', 'Coding Challenge', 'Executive/Final', 'Other',
@@ -39,7 +39,7 @@ const DEFAULT_LOCATIONS = ['Christchurch', 'Auckland', 'Otago', 'Wellington', 'N
 const DEFAULT_JOB_TYPES = ['Full Time', 'Part Time', 'Contract/Temp', 'Casual/Vacation', 'Internship', 'Expression of Interest'];
 const DEFAULT_MODES = ['On site', 'Hybrid', 'Remote'];
 const STATUS_COLORS = {
-  Wishlist: '#94a3b8', Applied: '#3b82f6', Screening: '#06b6d4', Interviewing: '#8b5cf6',
+  ToDo: '#94a3b8', InProgress: '#3b82f6', Applied: '#3b82f6', Screening: '#06b6d4', Interviewing: '#8b5cf6',
   Offer: '#f59e0b', Accepted: '#10b981', Rejected: '#ef4444', Withdrawn: '#64748b', Ghosted: '#ea580c',
 };
 const COLOR_PALETTE = ['#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#10b981', '#f59e0b', '#6366f1', '#14b8a6'];
@@ -765,7 +765,7 @@ function metricStatusKind(value) {
   if (/\b(screen|screening)\b/.test(status)) return 'screening';
   if (/\b(applied|submitted)\b/.test(status)) return 'applied';
   if (/\bin progress\b/.test(status)) return 'inProgress';
-  if (/\bwishlist\b/.test(status)) return 'wishlist';
+  if (/\btodo\b/.test(status)) return 'todo';
   return 'other';
 }
 
@@ -1675,13 +1675,14 @@ class SheetView extends TextFileView {
     const keep = { t: host.scrollTop, l: host.scrollLeft };
     host.empty();
     if (this.paginationHost) this.paginationHost.empty();
-    const allRows = Logic.visibleRows(this.sheet);
+    let allRows = Logic.visibleRows(this.sheet);
     if (this.sheet.view.type === 'metrics') {
       this.renderMetrics(host, allRows);
       host.scrollTop = keep.t;
       host.scrollLeft = keep.l;
       return;
     }
+    if (this.sheet.view.type === 'calendar') allRows = this.calendarEligibleRows(allRows);
     const page = paginateRows(allRows, this.currentPage, this.sheet.view.pageSize);
     this.currentPage = page.page;
     switch (this.sheet.view.type) {
@@ -1789,22 +1790,7 @@ class SheetView extends TextFileView {
         menu.showAtMouseEvent(e);
       }, !!selected);
     }
-    if (v.type === 'calendar') {
-      const cols = s.columns.filter((c) => c.type === 'date');
-      if (cols.length) {
-        const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Date field' } });
-        cols.forEach((c) => sel.createEl('option', { text: 'Date: ' + c.name, value: c.id }));
-        sel.value = (configuredDatePriority(s)[0] || cols[0]).id;
-        on(sel, 'change', () => {
-          v.calendarCol = sel.value;
-          if (v.config.calendar && Array.isArray(v.config.calendar.datePriority)) {
-            v.config.calendar.datePriority = [sel.value, ...v.config.calendar.datePriority.filter((id) => id !== sel.value)];
-          }
-          this.changed();
-        });
-      }
-    }
-    if (['gallery', 'kanban', 'calendar', 'list'].includes(v.type)) {
+    if (['gallery', 'kanban', 'list'].includes(v.type)) {
       iconButton('settings-2', `Configure ${v.type} view`, () => new ViewConfigModal(this, v.type).open());
     }
     if (v.type === 'metrics') {
@@ -2933,7 +2919,7 @@ class SheetView extends TextFileView {
     addKpi(primaryCards, 'Submitted', submitted, 'Applied or progressed beyond application', 'send', 'primary');
     addKpi(primaryCards, 'Active Pipeline', activePipeline, 'In Progress through active Offer', 'activity', 'primary');
     addKpi(primaryCards, 'Response Rate', `${responseRate}%`, `${responses} responses / ${submitted} submitted`, 'message-circle', 'primary');
-    addKpi(secondaryCards, 'Wishlist', hasKind('wishlist'), 'Saved for a future application', 'bookmark', 'secondary');
+    addKpi(secondaryCards, 'ToDo', hasKind('todo'), 'Saved for a future application', 'bookmark', 'secondary');
     addKpi(secondaryCards, 'In Progress', hasKind('inProgress'), 'Preparation not yet submitted', 'clock-3', 'secondary');
     addKpi(secondaryCards, 'Active Offers', activeOffers, 'Applications currently at Offer', 'badge-dollar-sign', 'secondary');
     addKpi(secondaryCards, 'Offers Accepted', acceptedOffers, 'Applications marked Accepted', 'circle-check', 'secondary');
@@ -3099,60 +3085,55 @@ class SheetView extends TextFileView {
 
   /* ---- calendar */
 
+  calendarEligibleRows(rows) {
+    const statusCol = metricsColumn(this.sheet, 'statusColumnId');
+    if (!statusCol) return [];
+    return rows.filter((row) => {
+      const status = Logic.cellText(statusCol, row.cells[statusCol.id]).trim().toLowerCase();
+      return status === 'applied' || status === 'interviewing';
+    });
+  }
+
   renderCalendar(host, rows) {
-    const s = this.sheet, v = s.view;
-    const datePriority = configuredDatePriority(s);
-    const dc = datePriority[0];
-    const hasInterviewDate = rows.some((row) => Array.isArray(row.interviews) &&
-      row.interviews.some((interview) => Number.isFinite(new Date(interview.dateTime).getTime())));
-    if (!dc && !hasInterviewDate) {
-      this.emptyState(host, 'The calendar needs a Date column, and there is none yet.', 'Add a Date column', () => {
-        const c = { id: uid(), name: 'Date', type: 'date' };
-        s.columns.push(c); v.calendarCol = c.id; this.changed();
-      });
+    const s = this.sheet;
+    rows = this.calendarEligibleRows(rows);
+    const dateAppliedCol = s.columns.find((col) => col.name.trim().toLowerCase() === 'date applied');
+    const interviewDateCol = s.columns.find((col) => col.name.trim().toLowerCase() === 'interview date');
+    const addressCol = s.columns.find((col) => col.name.trim().toLowerCase() === 'address');
+    const roleCol = s.columns.find((col) => col.name.trim().toLowerCase() === 'role');
+    const companyCol = s.columns.find((col) => col.name.trim().toLowerCase() === 'company');
+    const statusCol = metricsColumn(s, 'statusColumnId');
+    const hasInterviewDate = rows.some((row) => {
+      const status = statusCol ? Logic.cellText(statusCol, row.cells[statusCol.id]).trim().toLowerCase() : '';
+      return status === 'interviewing' && (
+        (Array.isArray(row.interviews) && row.interviews.some((interview) => Number.isFinite(new Date(interview.dateTime).getTime()))) ||
+        (interviewDateCol && !!parseDate(row.cells[interviewDateCol.id]))
+      );
+    });
+    if (!dateAppliedCol && !interviewDateCol && !hasInterviewDate) {
+      host.createDiv({ cls: 'osheet-empty', text: 'Calendar events need Date Applied or Interview Date values.' });
       return;
     }
-    const visibleFields = configuredFieldColumns(s, 'calendar');
+
+    const valueFor = (row, col) => col ? Logic.cellText(col, row.cells[col.id]).trim() : '';
     const renderItem = (container, entry) => {
-      const { row, interview } = entry;
-      const titleText = interview ? (interview.displayName || interview.type || 'Interview') : this.calendarTitle(row, dc ? dc.id : null);
-      const item = container.createDiv('osheet-cal-item' + (interview ? ' osheet-cal-interview' : ''));
+      const { row, interview, kind, timeValue } = entry;
+      const isInterview = kind === 'interview';
+      const identity = [valueFor(row, roleCol), valueFor(row, companyCol)].filter(Boolean).join(' - ');
+      const address = isInterview
+        ? (String(interview && interview.address || '').trim() || valueFor(row, addressCol))
+        : '';
+      const time = isInterview && timeValue && /T\d{2}:\d{2}/.test(timeValue)
+        ? interviewDateTimeLabel(timeValue, false)
+        : '';
+      const item = container.createDiv('osheet-cal-item' + (isInterview ? ' osheet-cal-interview' : ''));
       item.setAttribute('role', 'group');
       item.setAttribute('tabindex', '0');
-      item.setAttribute('aria-label', interview
-        ? `Scheduled interview: ${titleText} for ${this.applicationTitle(row)}`
-        : `Application: ${titleText}`);
-      if (interview) {
-        const title = item.createDiv('osheet-cal-item-title');
-        const indicator = title.createSpan({ cls: 'osheet-interview-indicator', attr: { 'aria-hidden': 'true' } });
-        setIcon(indicator, 'bell');
-        title.createSpan({ text: titleText });
-        const time = interviewDateTimeLabel(interview.dateTime, false);
-        item.createDiv({
-          cls: 'osheet-interview-meta',
-          text: `${time ? `${time} · ` : ''}${this.applicationTitle(row)}`,
-        });
-        if (interview.interviewers) item.createDiv({ cls: 'osheet-interview-meta', text: interview.interviewers });
-        if (interview.prepNotes) {
-          const prep = item.createEl('a', { cls: 'osheet-interview-prep', text: 'Prep notes', attr: { href: '#' } });
-          on(prep, 'click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.openInterviewPrep(interview.prepNotes, e);
-          });
-        }
-      } else {
-        item.createDiv({ cls: 'osheet-cal-item-title', text: titleText });
-        const values = visibleFields.filter((col) => !isEmpty(row.cells[col.id]));
-        if (values.length) {
-          const details = item.createDiv('osheet-cal-item-fields');
-          values.forEach((col) => {
-            const field = details.createDiv('osheet-cal-item-field');
-            field.createSpan({ cls: 'osheet-card-label', text: col.name + ':' });
-            this.renderValue(field, col, row.cells[col.id], row);
-          });
-        }
-      }
+      item.setAttribute('aria-label', `${isInterview ? 'Interview' : 'Applied'}: ${identity || 'Application'}${time ? `, ${time}` : ''}${address ? `, ${address}` : ''}`);
+      item.createDiv({ cls: 'osheet-cal-event-kind', text: isInterview ? 'Interview' : 'Applied' });
+      item.createDiv({ cls: 'osheet-cal-item-title', text: identity });
+      if (isInterview && time) item.createDiv({ cls: 'osheet-interview-meta', text: time });
+      if (isInterview && address) item.createDiv({ cls: 'osheet-interview-meta', text: address });
       on(item, 'click', () => new RowModal(this, row).open());
       on(item, 'keydown', (e) => {
         if (e.target === item && (e.key === 'Enter' || e.key === ' ')) {
@@ -3179,20 +3160,33 @@ class SheetView extends TextFileView {
     const dim = new Date(y, m + 1, 0).getDate();
     const weeks = Math.ceil((offset + dim) / 7);
 
-    const byDate = new Map(), nodate = [];
+    const byDate = new Map();
     const addToDate = (key, entry) => {
       if (!byDate.has(key)) byDate.set(key, []);
       byDate.get(key).push(entry);
     };
     rows.forEach((r) => {
-      const key = dc ? datePriority.map((col) => parseDate(r.cells[col.id])).find(Boolean) : '';
-      if (!key) nodate.push({ row: r, interview: null });
-      else addToDate(key, { row: r, interview: null });
-      (Array.isArray(r.interviews) ? r.interviews : []).forEach((interview) => {
+      const status = statusCol ? Logic.cellText(statusCol, r.cells[statusCol.id]).trim().toLowerCase() : '';
+      if (status === 'applied') {
+        const appliedDate = dateAppliedCol ? parseDate(r.cells[dateAppliedCol.id]) : '';
+        if (appliedDate) addToDate(appliedDate, { row: r, kind: 'applied' });
+        return;
+      }
+      const interviews = (Array.isArray(r.interviews) ? r.interviews : []).filter((interview) =>
+        Number.isFinite(new Date(interview.dateTime).getTime()));
+      interviews.forEach((interview) => {
         const date = new Date(interview.dateTime);
-        if (!Number.isFinite(date.getTime())) return;
-        addToDate(ymd(date), { row: r, interview });
+        addToDate(ymd(date), { row: r, kind: 'interview', interview, timeValue: interview.dateTime });
       });
+      if (!interviews.length && interviewDateCol) {
+        const interviewDate = parseDate(r.cells[interviewDateCol.id]);
+        if (interviewDate) addToDate(interviewDate, {
+          row: r,
+          kind: 'interview',
+          interview: null,
+          timeValue: String(r.cells[interviewDateCol.id] || ''),
+        });
+      }
     });
 
     const today = ymd(new Date());
@@ -3202,18 +3196,15 @@ class SheetView extends TextFileView {
       const cell = grid.createDiv('osheet-cal-day' + (d.getMonth() !== m ? ' is-other' : '') + (key === today ? ' is-today' : ''));
       const top = cell.createDiv('osheet-cal-daytop');
       top.createSpan({ cls: 'osheet-cal-num', text: String(d.getDate()) });
-      if (dc) {
+      if (dateAppliedCol) {
         on(top.createEl('button', { text: '+', cls: 'osheet-icon-btn osheet-cal-add', attr: { 'aria-label': 'Add on this day' } }), 'click', () => {
-          this.addRow({ [dc.id]: key }, true);
+          const statusCol = metricsColumn(s, 'statusColumnId');
+          const values = { [dateAppliedCol.id]: key };
+          if (statusCol) values[statusCol.id] = 'Applied';
+          this.addRow(values, true);
         });
       }
       (byDate.get(key) || []).forEach((entry) => renderItem(cell, entry));
-    }
-    if (nodate.length) {
-      const un = host.createDiv('osheet-cal-un');
-      un.createDiv({ cls: 'osheet-muted', text: `No date (${nodate.length})` });
-      const wrap = un.createDiv('osheet-cal-unlist');
-      nodate.forEach((entry) => renderItem(wrap, entry));
     }
   }
 }

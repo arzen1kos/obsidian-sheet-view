@@ -3,7 +3,7 @@
 
 # Sheet Views | Obsidian Plugin
 
-Version 0.3.7
+[`Version 0.3.8`](https://github.com/arzen1kos/obsidian-sheet-view/wiki/Home/e3dbeefa8abf0ec62959ba2c5e5d362c45d5540c)
 
 Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows, metrics, canvas-node linking, configurable view layouts, and table, gallery, kanban, and calendar views.
 
@@ -14,7 +14,7 @@ Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows
 ## ◆ Features
 
 <details>
-<summary>What's new in <code>v0.3.7</code>?</summary>
+<summary>What's new in <code>v0.3.8</code>?</summary>
 <h4>Data Management</h4>
 <ul>
   <li>CSV import support</li>
@@ -51,6 +51,14 @@ Excel-like sheets with typed columns, filtering, sorting, colour-coded workflows
   <li>Canvas and note links display a note icon before their label</li>
   <li>Click to open; right-click to edit the existing link</li>
   <li>Custom Canvas link labels and node navigation are preserved</li>
+</ul>
+
+<h4>Calendar View</h4>
+<ul>
+  <li>Shows entries with Applied or Interviewing status only</li>
+  <li>Application events use Date Applied; interview events use Interview Date</li>
+  <li>Events show the type label, Role, and Company without field prefixes</li>
+  <li>Interview events also show time and address</li>
 </ul>
 
 <h4>Table Improvements</h4>
@@ -278,7 +286,7 @@ Metrics automatically respect active filters.
 
 ### ◩ Configurable Views
 
-Gallery, Kanban, and Calendar views can be customised independently.
+Gallery, Kanban, and List views can be customised independently.
 
 Configure:
 
@@ -298,13 +306,11 @@ Configure:
 - Status-based organisation
 - Drag-and-drop workflow updates
 
-#### Calendar
-
-- Custom display title templates
-- Configurable date priorities
-- Flexible event naming
-
 ---
+
+### Calendar Events
+
+Calendar view includes only rows whose status is **Applied** or **Interviewing**. Application events use **Date Applied**; interviews use their scheduled **Interview Date**. Each event shows the type label (**Applied** or **Interview**) and the Role and Company values without field labels. Interview events also show time and address; application events omit both.
 
 ### ⛓ Notes & Canvas Integration
 
@@ -440,7 +446,7 @@ Configure:
 
 ### View Configuration
 
-Configure independently for each view:
+Configure Gallery, Kanban, and List views independently:
 
 #### Gallery
 
@@ -453,11 +459,10 @@ Configure independently for each view:
 - Visible fields
 - Field ordering
 
-#### Calendar
+#### List
 
-- Display title template
 - Visible fields
-- Date priority ordering
+- Field ordering
 
 ---
 

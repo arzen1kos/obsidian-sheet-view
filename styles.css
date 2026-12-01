@@ -218,17 +218,11 @@
 .osheet-cal-add { visibility: hidden; }
 .osheet-cal-day:hover .osheet-cal-add { visibility: visible; }
 .osheet-cal-item { padding: 3px 6px; border-radius: var(--radius-s); background: var(--background-modifier-hover); border-left: 3px solid var(--interactive-accent); font-size: var(--font-ui-smaller); cursor: pointer; overflow: hidden; }
+.osheet-cal-event-kind { margin-bottom: 2px; color: var(--text-muted); font-size: 0.85em; font-weight: 600; line-height: 1.2; }
 .osheet-cal-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.osheet-cal-item-fields { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; }
-.osheet-cal-item-field { display: flex; align-items: center; gap: 3px; overflow: hidden; }
-.osheet-cal-item-field > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .osheet-cal-interview { border-left-color: var(--color-orange, #f59e0b); background: color-mix(in srgb, var(--color-orange, #f59e0b) 14%, var(--background-primary)); }
-.osheet-cal-interview .osheet-cal-item-title { display: flex; align-items: center; gap: 5px; }
-.osheet-cal-interview .osheet-cal-item-title > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.osheet-interview-indicator { display: inline-flex; flex: 0 0 auto; color: var(--color-orange, #f59e0b); }
-.osheet-interview-indicator svg { width: 13px; height: 13px; }
+.osheet-cal-interview .osheet-cal-event-kind { color: var(--color-orange, #f59e0b); }
 .osheet-interview-meta { margin-top: 3px; color: var(--text-muted); font-size: var(--font-ui-smaller); white-space: normal; }
-.osheet-interview-prep { display: inline-block; margin-top: 4px; color: var(--link-color); font-size: var(--font-ui-smaller); }
 .osheet-cal-item:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
 .osheet-cal-item:hover { background: var(--background-modifier-active-hover); }
 .osheet-cal-un { margin-top: 14px; }

@@ -853,27 +853,66 @@ test('kanban configuration changes card fields without changing drag-to-status b
   assert.equal(sheet.rows[0].cells.status, 'Interviewing');
 });
 
-test('calendar uses per-row date priority, title templates, and selected visible fields', () => {
+test('calendar shows Applied and Interviewing events with fixed fields and dates', () => {
   const sheet = Logic.normalize({
     columns: [
-      { id: 'posted', name: 'Date Posted', type: 'date' },
-      { id: 'interview', name: 'Interview Date', type: 'date' },
+      { id: 'applied-date', name: 'Date Applied', type: 'date' },
+      { id: 'interview-date', name: 'Interview Date', type: 'date' },
       { id: 'role', name: 'Role', type: 'text' },
       { id: 'company', name: 'Company', type: 'text' },
+      { id: 'status', name: 'Status', type: 'select', options: ['Applied', 'Interviewing', 'Accepted'] },
+      { id: 'address', name: 'Address', type: 'text' },
+      { id: 'notes', name: 'Notes', type: 'text' },
     ],
-    rows: [{
-      id: 'application',
-      cells: { posted: '2024-01-05', interview: '2024-01-10', role: 'Engineer', company: 'Acme' },
-    }],
+    rows: [
+      {
+        id: 'applied',
+        cells: {
+          'applied-date': '2024-01-05',
+          role: 'Engineer',
+          company: 'Acme',
+          status: 'Applied',
+          address: '123 Hiring Street',
+          notes: 'Do not show this',
+        },
+      },
+      {
+        id: 'interviewing',
+        cells: {
+          'applied-date': '2024-01-06',
+          'interview-date': '2024-01-10',
+          role: 'Developer',
+          company: 'Northwind',
+          status: 'Interviewing',
+          address: '45 Interview Road',
+          notes: 'Do not show this either',
+        },
+        interviews: [{
+          id: 'round-1',
+          type: 'Technical',
+          displayName: 'Technical Round',
+          dateTime: '2024-01-10T11:30:00.000Z',
+          interviewers: 'Do not show interviewer',
+          prepNotes: 'Do not show prep link',
+        }],
+      },
+      {
+        id: 'excluded',
+        cells: {
+          'applied-date': '2024-01-10',
+          role: 'Rejected Role',
+          company: 'Rejected Co',
+          status: 'Accepted',
+        },
+      },
+    ],
     view: {
       type: 'calendar',
-      calendarCol: 'posted',
       config: {
         calendar: {
-          datePriority: ['interview', 'posted'],
-          titleTemplate: '[Role] - [Company]',
-          fieldOrder: ['posted', 'interview', 'role', 'company'],
-          visibleFields: ['company'],
+          datePriority: ['interview-date'],
+          titleTemplate: '[Notes]',
+          visibleFields: ['notes'],
         },
       },
     },
@@ -886,14 +925,24 @@ test('calendar uses per-row date priority, title templates, and selected visible
 
   view.renderCalendar(host, sheet.rows);
 
-  const day = host.findAll('osheet-cal-day').find((item) => item.findAll('osheet-cal-item').length);
-  const item = host.findAll('osheet-cal-item')[0];
-  assert.equal(day.findAll('osheet-cal-num')[0].text(), '10');
-  assert.equal(item.findAll('osheet-cal-item-title')[0].text(), 'Engineer - Acme');
-  assert.deepEqual(item.findAll('osheet-cal-item-field').map((field) => field.text()), ['Company:Acme']);
+  const items = host.findAll('osheet-cal-item');
+  assert.equal(items.length, 2);
+  const appliedItem = items.find((item) => item.text().includes('Applied'));
+  assert.ok(appliedItem);
+  assert.ok(appliedItem.text().includes('Engineer - Acme'));
+  assert.equal(appliedItem.findAll('osheet-interview-meta').length, 0);
+  assert.ok(!appliedItem.text().includes('123 Hiring Street'));
+  assert.ok(!appliedItem.text().includes('Do not show'));
 
-  sheet.view.config.calendar.titleTemplate = '[Missing] - [Role]';
-  assert.equal(view.calendarTitle(sheet.rows[0], 'interview'), 'Engineer');
+  const interviewItem = items.find((item) => item.text().includes('Interview'));
+  assert.ok(interviewItem);
+  assert.ok(interviewItem.text().includes('Developer - Northwind'));
+  assert.ok(interviewItem.findAll('osheet-interview-meta')[0].text());
+  assert.ok(interviewItem.text().includes('45 Interview Road'));
+  assert.ok(!interviewItem.text().includes('Role:'));
+  assert.ok(!interviewItem.text().includes('Company:'));
+  assert.ok(!interviewItem.text().includes('Do not show'));
+  assert.ok(!items.some((item) => item.text().includes('Rejected Role')));
 });
 
 test('scheduling an interview saves its details and updates the mapped status', () => {
@@ -954,16 +1003,18 @@ test('invalid interview date is rejected and legacy rows remain unchanged', () =
   assert.equal(Object.prototype.hasOwnProperty.call(row, 'interviews'), false);
 });
 
-test('interview calendar events are marked separately and work without a date column', () => {
+test('interview calendar events show label, role, company, time, and address without a Date Applied column', () => {
   const dateTime = new Date(2024, 0, 10, 11, 30).toISOString();
   const sheet = Logic.normalize({
     columns: [
       { id: 'role', name: 'Role', type: 'text' },
       { id: 'company', name: 'Company', type: 'text' },
+      { id: 'status', name: 'Status', type: 'select', options: ['Applied', 'Interviewing'] },
+      { id: 'address', name: 'Address', type: 'text' },
     ],
     rows: [{
       id: 'application',
-      cells: { role: 'Engineer', company: 'Acme' },
+      cells: { role: 'Engineer', company: 'Acme', status: 'Interviewing', address: '123 Main Street' },
       interviews: [{
         id: 'interview-1',
         type: 'Recruiter Screen',
@@ -979,7 +1030,6 @@ test('interview calendar events are marked separately and work without a date co
   view.calMonth = { y: 2024, m: 0 };
   view.plugin = { settings: { weekStart: 0 } };
   view.renderValue = (host, col, value) => host.createSpan({ text: String(value) });
-  view.openInterviewPrep = () => {};
   const host = new FakeElement('div');
 
   view.renderCalendar(host, sheet.rows);
@@ -987,10 +1037,13 @@ test('interview calendar events are marked separately and work without a date co
   const event = host.findAll('osheet-cal-interview')[0];
   assert.ok(event);
   assert.equal(event.attributes.role, 'group');
-  assert.equal(event.findAll('osheet-cal-item-title')[0].text(), 'Recruiter Round');
-  assert.equal(event.findAll('osheet-interview-indicator')[0].iconId, 'bell');
-  assert.ok(event.findAll('osheet-interview-meta')[0].text().includes('Engineer - Acme'));
-  assert.equal(event.findAll('osheet-interview-prep')[0].text(), 'Prep notes');
+  assert.equal(event.findAll('osheet-cal-event-kind')[0].text(), 'Interview');
+  assert.equal(event.findAll('osheet-cal-item-title')[0].text(), 'Engineer - Acme');
+  assert.equal(event.findAll('osheet-interview-meta')[0].text().length > 0, true);
+  assert.equal(event.findAll('osheet-interview-meta')[1].text(), '123 Main Street');
+  assert.ok(!event.text().includes('Recruiter Round'));
+  assert.ok(!event.text().includes('Jordan'));
+  assert.ok(!event.text().includes('Prep notes'));
   assert.equal(host.findAll('osheet-cal-add').length, 0);
 });
 
