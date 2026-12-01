@@ -15,6 +15,7 @@ const obsidian = {
   PluginSettingTab: ObsidianStub,
   Setting: ObsidianStub,
   TFile: ObsidianStub,
+  setIcon(element, iconId) { element.iconId = iconId; },
   openExternal() {},
 };
 
@@ -56,6 +57,38 @@ function makeView(sheet) {
 
 function row(id, name) {
   return { id, cells: { name } };
+}
+
+class FakeElement {
+  constructor(tag, options) {
+    options = options || {};
+    this.tag = tag;
+    this.children = [];
+    this.attributes = Object.assign({}, options.attr || {});
+    this.className = options.cls || '';
+    this.textContent = options.text || '';
+    this.listeners = {};
+    this.value = options.value || '';
+    this.style = { setProperty() {} };
+  }
+
+  createDiv(options) { return this.createEl('div', typeof options === 'string' ? { cls: options } : options); }
+  createSpan(options) { return this.createEl('span', typeof options === 'string' ? { cls: options } : options); }
+  createEl(tag, options) {
+    const child = new FakeElement(tag, options);
+    this.children.push(child);
+    return child;
+  }
+  addEventListener(event, callback) { this.listeners[event] = callback; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addClass(name) { this.className += ` ${name}`; }
+  findAll(className) {
+    return this.children.flatMap((child) => [
+      ...(child.className.split(/\s+/).includes(className) ? [child] : []),
+      ...child.findAll(className),
+    ]);
+  }
+  text() { return this.textContent + this.children.map((child) => child.text()).join(''); }
 }
 
 test('inserting between sorted rows materializes the displayed order and marks sort stale', () => {
@@ -112,4 +145,41 @@ test('row reordering is allowed while sort is stale and retains filtered row slo
 
   assert.deepEqual(sheet.rows.map((item) => item.id), ['b', 'hidden', 'a']);
   assert.deepEqual(Logic.visibleRows(sheet).map((item) => item.id), ['b', 'a']);
+});
+
+test('view switcher uses icon buttons with accessible labels and selected state', () => {
+  const sheet = makeSheet([]);
+  const view = makeView(sheet);
+  view.showFilters = false;
+  const root = new FakeElement('div');
+
+  view.renderToolbar(root);
+
+  const tabs = root.findAll('osheet-tab');
+  assert.deepEqual(tabs.map((tab) => tab.attributes['aria-label']), ['Table', 'Gallery', 'Kanban', 'Calendar', 'Metrics']);
+  assert.deepEqual(tabs.map((tab) => tab.attributes['aria-pressed']), ['true', 'false', 'false', 'false', 'false']);
+  assert.deepEqual(tabs.map((tab) => tab.iconId), ['table', 'image', 'columns', 'calendar', 'bar-chart-3']);
+  assert.ok(tabs.every((tab) => tab.attributes.title === tab.attributes['aria-label']));
+});
+
+test('gallery cards emphasize company and contact while retaining other fields', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'company', name: 'Company', type: 'text' },
+      { id: 'contacts', name: 'Contacts', type: 'text' },
+      { id: 'role', name: 'Role', type: 'text' },
+      { id: 'location', name: 'Location', type: 'text' },
+    ],
+    rows: [{ id: 'application', cells: { company: 'Acme', contacts: 'Ada Recruiter', role: 'Engineer', location: 'Auckland' } }],
+    view: { type: 'gallery', filters: [], sort: null, galleryCol: 'company' },
+  });
+  const view = makeView(sheet);
+  const host = new FakeElement('div');
+
+  view.renderGallery(host, sheet.rows);
+
+  assert.equal(host.findAll('osheet-gallery-company')[0].text(), 'Acme');
+  assert.equal(host.findAll('osheet-gallery-contact')[0].text(), 'Contacts:Ada Recruiter');
+  assert.equal(host.findAll('osheet-card-title')[0].text(), 'Engineer');
+  assert.ok(host.findAll('osheet-card-field')[0].text().includes('Auckland'));
 });

@@ -4,7 +4,7 @@
  * Plain JavaScript, no build step. Sheets are stored as JSON in ".osheet" files.
  */
 const obsidian = require('obsidian');
-const { Plugin, TextFileView, Modal, Menu, Notice, FuzzySuggestModal, PluginSettingTab, Setting, TFile, openExternal } = obsidian;
+const { Plugin, TextFileView, Modal, Menu, Notice, FuzzySuggestModal, PluginSettingTab, Setting, TFile, openExternal, setIcon } = obsidian;
 
 const VIEW_TYPE = 'osheet-view';
 const EXT = 'osheet';
@@ -22,6 +22,7 @@ const TYPES = [
 const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t[0], t[1]]));
 const TYPE_ICON = Object.fromEntries(TYPES.map((t) => [t[0], t[2]]));
 const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
+const VIEW_ICON = { table: 'table', gallery: 'image', kanban: 'columns', calendar: 'calendar', metrics: 'bar-chart-3' };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DEFAULT_CATEGORIES = ['AI', 'Developer', 'QA', 'Helpdesk', 'IoT', 'Cybersecurity', 'General IT', 'Others', 'Retail', 'Project Manager'];
@@ -687,7 +688,11 @@ class SheetView extends TextFileView {
     const bar = root.createDiv('osheet-toolbar');
     const tabs = bar.createDiv('osheet-tabs');
     VIEWS.forEach(([k, label]) => {
-      const b = tabs.createEl('button', { text: label, cls: 'osheet-tab' + (v.type === k ? ' is-active' : '') });
+      const b = tabs.createEl('button', {
+        cls: 'osheet-tab' + (v.type === k ? ' is-active' : ''),
+        attr: { type: 'button', 'aria-label': label, 'aria-pressed': String(v.type === k), title: label },
+      });
+      setIcon(b, VIEW_ICON[k]);
       on(b, 'click', () => { v.type = k; this.changed(); });
     });
 
@@ -1439,7 +1444,11 @@ class SheetView extends TextFileView {
   card(host, row, opts) {
     opts = opts || {};
     const s = this.sheet;
-    const tc = opts.titleCol || this.titleCol(opts.skip);
+    const tc = opts.titleCol || (opts.galleryHeader
+      ? s.columns.find((col) => col.id !== opts.skip &&
+        (!opts.companyCol || col.id !== opts.companyCol.id) &&
+        (!opts.contactCol || col.id !== opts.contactCol.id))
+      : this.titleCol(opts.skip));
     const c = host.createDiv('osheet-card');
     if (opts.draggable) {
       c.setAttribute('draggable', 'true');
@@ -1450,9 +1459,24 @@ class SheetView extends TextFileView {
       });
       on(c, 'dragend', () => c.removeClass('is-dragging'));
     }
+    if (opts.galleryHeader) {
+      const header = c.createDiv('osheet-gallery-header');
+      if (opts.companyCol) {
+        header.createDiv({
+          cls: 'osheet-gallery-company',
+          text: Logic.cellText(opts.companyCol, row.cells[opts.companyCol.id]) || 'Company not specified',
+        });
+      }
+      if (opts.contactCol && !isEmpty(row.cells[opts.contactCol.id])) {
+        const contact = header.createDiv('osheet-gallery-contact');
+        contact.createSpan({ cls: 'osheet-card-label', text: opts.contactCol.name + ':' });
+        this.renderValue(contact, opts.contactCol, row.cells[opts.contactCol.id]);
+      }
+    }
     c.createDiv({ cls: 'osheet-card-title', text: (tc ? Logic.cellText(tc, row.cells[tc.id]) : '') || 'Untitled' });
     s.columns.forEach((col) => {
-      if ((tc && col.id === tc.id) || col.id === opts.skip) return;
+      if ((tc && col.id === tc.id) || col.id === opts.skip ||
+        (opts.galleryHeader && [opts.companyCol, opts.contactCol].some((headerCol) => headerCol && headerCol.id === col.id))) return;
       const val = row.cells[col.id];
       if (isEmpty(val)) return;
       const line = c.createDiv('osheet-card-field');
@@ -1468,10 +1492,21 @@ class SheetView extends TextFileView {
       host.createDiv({ cls: 'osheet-empty', text: this.sheet.rows.length ? 'No rows match the current filters.' : 'No rows yet. Use “+ New” to add one.' });
       return;
     }
+    const companyCol = this.sheet.columns.find((c) => c.name.toLowerCase() === 'company');
+    const contactCol = this.sheet.columns.find((c) => ['contact', 'contacts'].includes(c.name.toLowerCase()));
+    const roleCol = this.sheet.columns.find((c) => c.name.toLowerCase() === 'role');
+    const galleryCard = (skip) => ({
+      labels: true,
+      skip,
+      titleCol: roleCol && roleCol.id !== skip ? roleCol : undefined,
+      galleryHeader: true,
+      companyCol,
+      contactCol,
+    });
     const groupCol = this.sheet.columns.find((c) => c.id === this.sheet.view.galleryCol);
     if (!groupCol) {
       const grid = host.createDiv('osheet-gallery');
-      rows.forEach((r) => this.card(grid, r, { labels: true }));
+      rows.forEach((r) => this.card(grid, r, galleryCard(null)));
       return;
     }
     const groups = new Map();
@@ -1484,8 +1519,7 @@ class SheetView extends TextFileView {
       const section = host.createDiv('osheet-gallery-group');
       section.createEl('h3', { text: title, cls: 'osheet-gallery-group-title' });
       const grid = section.createDiv('osheet-gallery');
-      const roleCol = this.sheet.columns.find((c) => c.id !== groupCol.id && c.name.toLowerCase() === 'role');
-      items.forEach((row) => this.card(grid, row, { labels: true, skip: groupCol.id, titleCol: roleCol }));
+      items.forEach((row) => this.card(grid, row, galleryCard(groupCol.id)));
     });
   }
 

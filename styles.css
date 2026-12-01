@@ -9,6 +9,8 @@
 .osheet-tabs, .osheet-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .osheet-tab, .osheet-btn { height: var(--input-height, 30px); padding: 0 10px; font-size: var(--font-ui-small); box-shadow: none; }
 .osheet-tab { background: transparent; color: var(--text-muted); border: 1px solid transparent; }
+.osheet-tabs .osheet-tab { width: 32px; min-width: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.osheet-tabs .osheet-tab svg { width: 16px; height: 16px; }
 .osheet-tab.is-active { background: var(--background-modifier-hover); color: var(--text-normal); font-weight: var(--font-semibold); }
 .osheet-btn.is-active { background: var(--background-modifier-hover); }
 .osheet-select { height: var(--input-height, 30px); font-size: var(--font-ui-small); max-width: 200px; }
@@ -90,6 +92,9 @@
 .osheet-card:hover { border-color: var(--interactive-accent); }
 .osheet-card.is-dragging { opacity: 0.4; }
 .osheet-card-title { font-weight: var(--font-semibold); }
+.osheet-gallery-header { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid var(--background-modifier-border); }
+.osheet-gallery-company { font-size: var(--font-ui-medium); font-weight: var(--font-semibold); color: var(--text-normal); }
+.osheet-gallery-contact { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; color: var(--text-muted); font-size: var(--font-ui-small); }
 .osheet-card-field { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: var(--font-ui-small); }
 .osheet-card-label { color: var(--text-faint); font-size: var(--font-ui-smaller); margin-right: 4px; }
 .osheet-colored-chip { color: var(--osheet-option-color); border-color: var(--osheet-option-color); background: color-mix(in srgb, var(--osheet-option-color) 14%, var(--background-primary)); }
