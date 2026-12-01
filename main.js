@@ -8,6 +8,7 @@ const { Plugin, TextFileView, Modal, Menu, Notice, FuzzySuggestModal, PluginSett
 
 const VIEW_TYPE = 'osheet-view';
 const EXT = 'osheet';
+const SINGLETON_SHEET_PATH = 'Job Application Tracker.osheet';
 
 const TYPES = [
   ['text', 'Text', 'Aa'],
@@ -1297,11 +1298,11 @@ class SheetViewsPlugin extends Plugin {
     this.registerView(VIEW_TYPE, (leaf) => new SheetView(leaf, this));
     this.registerExtensions([EXT], VIEW_TYPE);
 
-    this.addRibbonIcon('table', 'New sheet', () => this.createSheet());
-    this.addCommand({ id: 'new-sheet', name: 'Create new sheet', callback: () => this.createSheet() });
+    this.addRibbonIcon('table', 'Open job application tracker', () => this.openSheet());
+    this.addCommand({ id: 'open-job-application-tracker', name: 'Open job application tracker', callback: () => this.openSheet() });
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
       if (file && Array.isArray(file.children)) {
-        menu.addItem((i) => i.setTitle('New sheet').setIcon('table').onClick(() => this.createSheet(file)));
+        menu.addItem((i) => i.setTitle('Open job application tracker').setIcon('table').onClick(() => this.openSheet()));
       }
     }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.onRename(file, oldPath)));
@@ -1314,14 +1315,21 @@ class SheetViewsPlugin extends Plugin {
     this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((l) => { if (l.view && l.view.render) l.view.render(); });
   }
 
-  async createSheet(folder) {
-    const active = this.app.workspace.getActiveFile();
-    const parent = folder || this.app.fileManager.getNewFileParent(active ? active.path : '');
-    const base = parent && parent.path && parent.path !== '/' ? parent.path + '/' : '';
-    let name = `${base}Untitled sheet.${EXT}`;
-    for (let n = 2; this.app.vault.getAbstractFileByPath(name); n++) name = `${base}Untitled sheet ${n}.${EXT}`;
-    const file = await this.app.vault.create(name, JSON.stringify(blankSheet(), null, 2));
-    await this.app.workspace.getLeaf(true).openFile(file);
+  async openSheet() {
+    let file = this.app.vault.getAbstractFileByPath(SINGLETON_SHEET_PATH);
+    if (file && !(file instanceof TFile)) {
+      new Notice(`Cannot open ${SINGLETON_SHEET_PATH}: a folder already uses that path.`);
+      return;
+    }
+    if (!file) file = await this.app.vault.create(SINGLETON_SHEET_PATH, JSON.stringify(blankSheet(), null, 2));
+
+    const workspace = this.app.workspace;
+    const existingLeaf = workspace.getLeavesOfType(VIEW_TYPE).find((leaf) => leaf.view && leaf.view.file && leaf.view.file.path === file.path);
+    if (existingLeaf) {
+      workspace.setActiveLeaf(existingLeaf, { focus: true });
+      return;
+    }
+    await workspace.getLeaf(true).openFile(file);
   }
 
   // Keep "Obsidian link" cells pointing at the right file when notes are renamed or moved.
