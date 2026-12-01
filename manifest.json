@@ -3,7 +3,7 @@
   "name": "Sheet Views",
   "version": "0.2.9",
   "minAppVersion": "1.4.0",
-  "description": "A flexible database plugin for Obsidian with spreadsheet-style editing, Gallery/Kanban/Calendar views, advanced filters, colour-coded statuses, metrics, canvas integration, configurable layouts, and drag-and-drop organisation.",
+  "description": "Excel-like databases for Obsidian with typed fields, filtering, sorting, metrics, colour-coded statuses, canvas-node linking, configurable layouts, drag-and-drop organisation, templates, and Table, Gallery, Kanban, and Calendar views.",
   "author": "",
   "isDesktopOnly": false
 }
