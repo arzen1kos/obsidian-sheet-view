@@ -1,7 +1,0 @@
-node_modules/
-dist/
-main.js
-*.log
-.DS_Store
-.obsidian/
-package-lock.json
