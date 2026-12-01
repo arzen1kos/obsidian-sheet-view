@@ -29,11 +29,10 @@
 - **Details pane**: Select an application to see its complete metadata and open linked artefacts.
 - **Saved Views**: Save the current view mode, filters, and sort direction for quick reuse.
 - **Metrics & Conversion Analytics**:
-  - **Sankey Pipeline Diagram**: Pure native SVG vector Sankey diagram charting the flow from application sources through screening and interview stages to final outcomes (zero external dependencies, zero permission prompts).
-  - **Key KPI Cards**: Total Applications, Active Pipeline, Response Rate (%), Interview Rate (%), Offer Rate (%), Total Contacts, and Interview Rounds.
-  - **Pipeline Stage Breakdown**: Real-time distribution and progress bars of applications currently sitting in each stage.
-  - **Source Performance**: Breakdown analyzing which platforms yield the highest interview and offer conversion rates.
-  - **Recent Activity Timeline**: Timestamped audit trail of recent status transitions across all applications.
+  - **KPI cards**: Total Applications, Submitted, Wishlist, Active Pipeline, In Progress, Active Offers, Response Rate, Offers Accepted, Total Contacts, and Interviews Completed.
+  - **Pipeline breakdown and flow**: View status distribution and the existing native SVG flow chart. Metrics follow active filters.
+  - **Field mapping**: Use **Configure metrics** to map renamed status, contacts, interview-completion, and source columns. Column mappings persist by ID; auto-detection is available for common names. Interviews Completed is left unavailable until a completion field is mapped, rather than inferred from an Interviewing application status.
+  - **Counting rules**: Submitted includes Applied and later stages; Active Pipeline includes In Progress through active Offer stages; Response Rate shows responses divided by submitted applications. Non-empty Contacts cells count once, while each list item counts separately.
 
 ### ⚙️ Configurable Sheet Views
 

@@ -101,15 +101,41 @@
 .osheet-lane-title::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--osheet-option-color, var(--text-muted)); }
 .osheet-gallery-group { margin-bottom: 20px; }
 .osheet-gallery-group-title { margin: 0 0 8px; }
-.osheet-metrics-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-.osheet-metric-card, .osheet-metrics-section { padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); }
-.osheet-metric-value { margin-top: 4px; font-size: 1.5em; font-weight: var(--font-semibold); }
-.osheet-metrics-section { margin-top: 14px; }
-.osheet-metrics-section h3 { margin: 0 0 10px; }
+.osheet-metrics-dashboard { display: flex; flex-direction: column; gap: 16px; max-width: 1440px; margin: 0 auto; padding: 4px 2px 20px; container-type: inline-size; }
+.osheet-metrics-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 8px 2px 2px; }
+.osheet-metrics-heading h2 { margin: 2px 0 4px; font-size: var(--font-ui-large); }
+.osheet-metrics-eyebrow { color: var(--interactive-accent); font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); letter-spacing: .12em; }
+.osheet-metrics-kpis { display: grid; gap: 12px; }
+.osheet-metrics-primary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.osheet-metrics-secondary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.osheet-metric-card, .osheet-metrics-section { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-l, var(--radius-m)); background: linear-gradient(145deg, var(--background-primary), var(--background-secondary)); }
+.osheet-metric-card { position: relative; overflow: hidden; min-height: 126px; padding: 16px; box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
+.osheet-metric-card::before { position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--osheet-metric-accent, var(--interactive-accent)); content: ""; opacity: .8; }
+.osheet-metrics-primary .osheet-metric-card:nth-child(4n+1), .osheet-metrics-secondary .osheet-metric-card:nth-child(6n+1) { --osheet-metric-accent: var(--color-blue, #3b82f6); }
+.osheet-metrics-primary .osheet-metric-card:nth-child(4n+2), .osheet-metrics-secondary .osheet-metric-card:nth-child(6n+2) { --osheet-metric-accent: var(--color-green, #10b981); }
+.osheet-metrics-primary .osheet-metric-card:nth-child(4n+3), .osheet-metrics-secondary .osheet-metric-card:nth-child(6n+3) { --osheet-metric-accent: var(--color-purple, #8b5cf6); }
+.osheet-metrics-primary .osheet-metric-card:nth-child(4n+4), .osheet-metrics-secondary .osheet-metric-card:nth-child(6n+4) { --osheet-metric-accent: var(--color-orange, #f59e0b); }
+.osheet-metrics-secondary .osheet-metric-card:nth-child(6n+5) { --osheet-metric-accent: var(--color-cyan, #06b6d4); }
+.osheet-metrics-secondary .osheet-metric-card:nth-child(6n) { --osheet-metric-accent: var(--color-pink, #ec4899); }
+.osheet-metric-card-primary { min-height: 148px; }
+.osheet-metric-card-top { display: flex; align-items: center; gap: 9px; color: var(--text-muted); }
+.osheet-metric-icon { display: inline-flex; width: 30px; height: 30px; align-items: center; justify-content: center; border-radius: 9px; color: var(--osheet-metric-accent, var(--interactive-accent)); background: color-mix(in srgb, var(--osheet-metric-accent, var(--interactive-accent)) 14%, var(--background-primary)); }
+.osheet-metric-icon svg { width: 16px; height: 16px; }
+.osheet-metric-label { font-size: var(--font-ui-small); font-weight: var(--font-medium, 600); }
+.osheet-metric-value { margin-top: 14px; font-size: 1.8em; line-height: 1; font-weight: var(--font-semibold); font-variant-numeric: tabular-nums; }
+.osheet-metric-card-primary .osheet-metric-value { font-size: 2.15em; }
+.osheet-metric-note { margin-top: 8px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.osheet-metrics-section { min-width: 0; padding: 16px; }
+.osheet-metrics-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.osheet-metrics-section-head h3 { margin: 0 0 4px; }
+.osheet-metrics-section-title { font-size: var(--font-ui-medium); font-weight: var(--font-semibold); }
+.osheet-metric-status-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); column-gap: 24px; }
 .osheet-metric-status { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(120px, 2fr) auto; gap: 10px; align-items: center; margin: 8px 0; }
+.osheet-metric-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .osheet-metric-status > span:first-child { color: var(--osheet-option-color); }
 .osheet-metric-track { height: 8px; border-radius: 99px; overflow: hidden; background: var(--background-modifier-hover); }
 .osheet-metric-fill { height: 100%; border-radius: inherit; }
+.osheet-metrics-flow-panel { overflow: auto; }
 .osheet-sankey { display: block; width: 100%; min-width: 640px; max-height: 65vh; }
 .osheet-sankey text { fill: var(--text-normal); font-size: 12px; }
 .osheet-option-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
@@ -167,4 +193,24 @@
   .osheet-cal { grid-template-columns: repeat(7, minmax(60px, 1fr)); }
   .osheet-cal-day { min-height: 64px; }
   .osheet-view-config-setting { grid-template-columns: 1fr; gap: 4px; }
+  .osheet-metrics-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .osheet-metrics-secondary { grid-template-columns: 1fr; }
+  .osheet-metrics-heading, .osheet-metrics-section-head { align-items: flex-start; flex-direction: column; }
+  .osheet-metric-status-list { grid-template-columns: 1fr; }
+}
+
+@container (max-width: 860px) {
+  .osheet-metrics-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .osheet-metrics-secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container (max-width: 520px) {
+  .osheet-metrics-secondary { grid-template-columns: 1fr; }
+  .osheet-metrics-heading, .osheet-metrics-section-head { align-items: flex-start; flex-direction: column; }
+  .osheet-metric-status-list { grid-template-columns: 1fr; }
+}
+
+@media (min-width: 601px) and (max-width: 950px) {
+  .osheet-metrics-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .osheet-metrics-secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

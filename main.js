@@ -243,6 +243,11 @@ const Logic = {
       });
       if (config.titleField != null && !d.columns.some((col) => col.id === config.titleField)) config.titleField = null;
       if (typeof config.titleTemplate !== 'string') config.titleTemplate = '';
+      if (viewName === 'metrics') {
+        ['statusColumnId', 'contactsColumnId', 'interviewColumnId', 'sourceColumnId'].forEach((key) => {
+          if (config[key] != null && !d.columns.some((col) => col.id === config[key])) config[key] = null;
+        });
+      }
     });
     if (!d.columns.some((c) => c.id === d.view.galleryCol)) {
       const company = d.columns.find((c) => c.name.toLowerCase() === 'company');
@@ -426,6 +431,49 @@ function defaultViewConfig(sheet, viewName) {
   const primaryDate = dates.indexOf(sheet.view.calendarCol);
   if (primaryDate > 0) dates.unshift(dates.splice(primaryDate, 1)[0]);
   return { titleTemplate: '', visibleFields: [], fieldOrder, datePriority: dates };
+}
+
+function metricsColumn(sheet, key) {
+  const config = sheet.view.config && sheet.view.config.metrics;
+  const mappedId = config && config[key];
+  const mapped = mappedId && sheet.columns.find((col) => col.id === mappedId);
+  if (mapped) return mapped;
+  const name = (col) => col.name.trim().toLowerCase();
+  if (key === 'statusColumnId') {
+    const named = sheet.columns.find((col) => name(col) === 'status');
+    if (named) return named;
+    const statusLike = sheet.columns.map((col) => ({
+      col,
+      score: (col.options || []).filter((value) => !['none', 'other'].includes(metricStatusKind(value))).length,
+    })).filter((item) => item.score > 0).sort((a, b) => b.score - a.score);
+    return statusLike.length ? statusLike[0].col : null;
+  }
+  if (key === 'contactsColumnId') {
+    return sheet.columns.find((col) => /\bcontacts?\b/.test(name(col))) || null;
+  }
+  if (key === 'interviewColumnId') {
+    return sheet.columns.find((col) => /\binterview\b/.test(name(col)) &&
+      /\b(completed|status|outcome)\b/.test(name(col)) && !/\b(date|notes?|prep|panel|interviewers?)\b/.test(name(col))) || null;
+  }
+  if (key === 'sourceColumnId') return sheet.columns.find((col) => name(col) === 'source') || null;
+  return null;
+}
+
+function metricStatusKind(value) {
+  const status = String(value == null ? '' : value).toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!status) return 'none';
+  if (/\baccepted\b/.test(status)) return 'accepted';
+  if (/\b(rejected|declined)\b/.test(status)) return 'rejected';
+  if (/\b(withdrawn|withdrew)\b/.test(status)) return 'withdrawn';
+  if (/\bghosted\b/.test(status)) return 'ghosted';
+  if (/\bblocked\b/.test(status)) return 'blocked';
+  if (/\boffers?\b/.test(status)) return 'offer';
+  if (/\b(interview|interviewing|interviewed)\b/.test(status)) return 'interviewing';
+  if (/\b(screen|screening)\b/.test(status)) return 'screening';
+  if (/\b(applied|submitted)\b/.test(status)) return 'applied';
+  if (/\bin progress\b/.test(status)) return 'inProgress';
+  if (/\bwishlist\b/.test(status)) return 'wishlist';
+  return 'other';
 }
 
 function configuredFieldColumns(sheet, viewName) {
@@ -778,6 +826,56 @@ class ViewConfigModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+class MetricsConfigModal extends Modal {
+  constructor(view) {
+    super(view.app);
+    this.view = view;
+    this.columns = view.sheet.columns;
+    this.mapping = Object.assign({}, view.sheet.view.config.metrics || {});
+  }
+  onOpen() {
+    this.titleEl.setText('Metrics field mapping');
+    this.contentEl.addClass('osheet-modal');
+    this.contentEl.createDiv({
+      cls: 'osheet-muted',
+      text: 'Map sheet columns to dashboard metrics. Auto-detect follows common field names; saved mappings keep working if a column is renamed.',
+    });
+    [
+      ['statusColumnId', 'Status field', 'Used for submitted, pipeline, response, offer, and status breakdown metrics.'],
+      ['contactsColumnId', 'Contacts field', 'Each non-empty cell counts once; list values count each item.'],
+      ['interviewColumnId', 'Interview completion field', 'Count values marked Completed or Complete.'],
+      ['sourceColumnId', 'Source field', 'Used as the source in the application flow chart.'],
+    ].forEach(([key, label, description]) => {
+      const row = this.contentEl.createDiv('osheet-view-config-setting');
+      const text = row.createDiv();
+      text.createEl('label', { text: label });
+      text.createDiv({ cls: 'osheet-muted', text: description });
+      const select = row.createEl('select', {
+        cls: 'osheet-select',
+        attr: { 'aria-label': label },
+      });
+      select.createEl('option', { text: 'Auto-detect', value: '__auto__' });
+      this.columns.forEach((col) => select.createEl('option', { text: `${col.name} (${TYPE_LABEL[col.type] || col.type})`, value: col.id }));
+      const mapped = this.mapping[key];
+      select.value = this.columns.some((col) => col.id === mapped) ? mapped : '__auto__';
+      on(select, 'change', () => { this.mapping[key] = select.value === '__auto__' ? null : select.value; });
+    });
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Reset to defaults' }), 'click', () => {
+      delete this.view.sheet.view.config.metrics;
+      this.close();
+      this.view.changed();
+    });
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Save', cls: 'mod-cta' }), 'click', () => {
+      this.view.sheet.view.config.metrics = Object.assign({}, this.view.sheet.view.config.metrics || {}, this.mapping);
+      this.close();
+      this.view.changed();
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
 class NoteSuggestModal extends FuzzySuggestModal {
   constructor(app, onChoose) {
     super(app);
@@ -967,6 +1065,14 @@ class SheetView extends TextFileView {
         attr: { 'aria-label': `Configure ${v.type} view` },
       });
       on(configure, 'click', () => new ViewConfigModal(this, v.type).open());
+    }
+    if (v.type === 'metrics') {
+      const configure = tools.createEl('button', {
+        text: 'Configure metrics',
+        cls: 'osheet-btn',
+        attr: { 'aria-label': 'Configure metrics field mappings' },
+      });
+      on(configure, 'click', () => new MetricsConfigModal(this).open());
     }
 
     const sortSel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Sort by' } });
@@ -1754,45 +1860,100 @@ class SheetView extends TextFileView {
   }
 
   renderMetrics(host, rows) {
-    const statusCol = this.sheet.columns.find((c) => c.type === 'select' && c.name.toLowerCase() === 'status');
-    const sourceCol = this.sheet.columns.find((c) => c.name.toLowerCase() === 'source');
-    const countFor = (tests) => rows.filter((row) => tests.some((test) => test.test(String(statusCol ? row.cells[statusCol.id] || '' : '').toLowerCase()))).length;
-    const applied = countFor([{ test: (s) => s === 'applied' || s === 'screening' || s === 'interviewing' || s === 'offer' || s === 'accepted' || s === 'rejected' }]);
-    const responses = countFor([{ test: (s) => ['screening', 'interviewing', 'interview', 'offer', 'accepted'].some((key) => s.includes(key)) }]);
-    const interviews = countFor([{ test: (s) => s.includes('interview') }]);
-    const offers = countFor([{ test: (s) => s.includes('offer') || s.includes('accepted') }]);
-    const cards = host.createDiv('osheet-metrics-kpis');
-    [
-      ['Applications', rows.length],
-      ['Responses', `${responses} (${applied ? Math.round(responses / applied * 100) : 0}%)`],
-      ['Interviews', `${interviews} (${applied ? Math.round(interviews / applied * 100) : 0}%)`],
-      ['Offers', offers],
-    ].forEach(([label, value]) => {
-      const card = cards.createDiv('osheet-metric-card');
-      card.createDiv({ cls: 'osheet-muted', text: label });
-      card.createDiv({ cls: 'osheet-metric-value', text: String(value) });
+    const sheet = this.sheet;
+    const statusCol = metricsColumn(sheet, 'statusColumnId');
+    const contactsCol = metricsColumn(sheet, 'contactsColumnId');
+    const interviewCol = metricsColumn(sheet, 'interviewColumnId');
+    const sourceCol = metricsColumn(sheet, 'sourceColumnId');
+    const statusKinds = rows.map((row) => {
+      const values = asList(statusCol ? row.cells[statusCol.id] : '');
+      return values.map(metricStatusKind).find((kind) => kind !== 'none' && kind !== 'other') || metricStatusKind(values[0]);
     });
+    const hasKind = (kind) => statusKinds.filter((value) => value === kind).length;
+    const submitted = statusKinds.filter((kind) =>
+      ['applied', 'screening', 'interviewing', 'offer', 'accepted', 'rejected', 'withdrawn', 'ghosted'].includes(kind)).length;
+    const responses = statusKinds.filter((kind) =>
+      ['screening', 'interviewing', 'offer', 'accepted', 'rejected'].includes(kind)).length;
+    const activePipeline = statusKinds.filter((kind) =>
+      ['inProgress', 'applied', 'screening', 'interviewing', 'offer'].includes(kind)).length;
+    const activeOffers = hasKind('offer');
+    const acceptedOffers = hasKind('accepted');
+    const responseRate = submitted ? Math.round(responses / submitted * 100) : 0;
+    const totalContacts = contactsCol ? rows.reduce((total, row) => {
+      const value = row.cells[contactsCol.id];
+      return total + (contactsCol.type === 'list' ? asList(value).length : (isEmpty(value) ? 0 : 1));
+    }, 0) : 0;
+    const completedInterviews = interviewCol ? rows.reduce((total, row) => {
+      const value = row.cells[interviewCol.id];
+      return total + asList(value).filter((entry) => {
+        const text = String(entry).trim().toLowerCase();
+        return text === 'complete' || text === 'completed';
+      }).length;
+    }, 0) : null;
+
+    const dashboard = host.createDiv('osheet-metrics-dashboard');
+    const heading = dashboard.createDiv('osheet-metrics-heading');
+    const intro = heading.createDiv();
+    intro.createDiv({ cls: 'osheet-metrics-eyebrow', text: 'SHEET OVERVIEW' });
+    intro.createEl('h2', { text: 'Application analytics' });
+    intro.createDiv({
+      cls: 'osheet-muted',
+      text: `${rows.length} of ${sheet.rows.length} applications shown · metrics follow the current filters`,
+    });
+    const primaryCards = dashboard.createDiv('osheet-metrics-kpis osheet-metrics-primary');
+    const secondaryCards = dashboard.createDiv('osheet-metrics-kpis osheet-metrics-secondary');
+    const addKpi = (container, label, value, note, icon, tone) => {
+      const card = container.createDiv(`osheet-metric-card osheet-metric-card-${tone || 'secondary'}`);
+      card.setAttribute('role', 'group');
+      card.setAttribute('aria-label', label);
+      const top = card.createDiv('osheet-metric-card-top');
+      const iconEl = top.createDiv('osheet-metric-icon');
+      iconEl.setAttribute('aria-hidden', 'true');
+      setIcon(iconEl, icon);
+      top.createDiv({ cls: 'osheet-metric-label', text: label });
+      card.createDiv({ cls: 'osheet-metric-value', text: String(value) });
+      card.createDiv({ cls: 'osheet-metric-note', text: note });
+    };
+    addKpi(primaryCards, 'Total Applications', rows.length, 'Across the current view', 'briefcase', 'primary');
+    addKpi(primaryCards, 'Submitted', submitted, 'Applied or progressed beyond application', 'send', 'primary');
+    addKpi(primaryCards, 'Active Pipeline', activePipeline, 'In Progress through active Offer', 'activity', 'primary');
+    addKpi(primaryCards, 'Response Rate', `${responseRate}%`, `${responses} responses / ${submitted} submitted`, 'message-circle', 'primary');
+    addKpi(secondaryCards, 'Wishlist', hasKind('wishlist'), 'Saved for a future application', 'bookmark', 'secondary');
+    addKpi(secondaryCards, 'In Progress', hasKind('inProgress'), 'Preparation not yet submitted', 'clock-3', 'secondary');
+    addKpi(secondaryCards, 'Active Offers', activeOffers, 'Applications currently at Offer', 'badge-dollar-sign', 'secondary');
+    addKpi(secondaryCards, 'Offers Accepted', acceptedOffers, 'Applications marked Accepted', 'circle-check', 'secondary');
+    addKpi(secondaryCards, 'Total Contacts', totalContacts, contactsCol ? `From ${contactsCol.name}` : 'Map a Contacts field to include this metric', 'users', 'secondary');
+    addKpi(secondaryCards, 'Interviews Completed', completedInterviews == null ? '—' : completedInterviews,
+      interviewCol ? `Completed values in ${interviewCol.name}` : 'Map an interview completion field to include this metric',
+      'calendar-check', 'secondary');
 
     const statusCounts = new Map();
     rows.forEach((row) => {
-      const value = String(statusCol ? row.cells[statusCol.id] || '' : '').trim() || 'No status';
+      const raw = statusCol ? row.cells[statusCol.id] : '';
+      const value = asList(raw)[0] || 'No status';
       statusCounts.set(value, (statusCounts.get(value) || 0) + 1);
     });
-    const section = host.createDiv('osheet-metrics-section');
-    section.createEl('h3', { text: 'Pipeline by status' });
-    if (!statusCounts.size) section.createDiv({ cls: 'osheet-muted', text: 'No rows match the current filters.' });
-    statusCounts.forEach((count, status) => {
-      const line = section.createDiv('osheet-metric-status');
+    const section = dashboard.createDiv('osheet-metrics-section osheet-metrics-status-panel');
+    const sectionHead = section.createDiv('osheet-metrics-section-head');
+    const sectionTitle = sectionHead.createDiv();
+    sectionTitle.createEl('h3', { text: 'Pipeline by status' });
+    sectionTitle.createDiv({ cls: 'osheet-muted', text: statusCol ? `Grouped by ${statusCol.name}` : 'Map a status field to summarize your pipeline.' });
+    const statusList = section.createDiv('osheet-metric-status-list');
+    if (!statusCounts.size) statusList.createDiv({ cls: 'osheet-muted', text: 'No applications match the current filters.' });
+    [...statusCounts.entries()].sort((a, b) => b[1] - a[1]).forEach(([status, count]) => {
+      const line = statusList.createDiv('osheet-metric-status');
       const label = line.createSpan({ text: status });
       const color = statusCol ? optionColor(statusCol, status) : '#94a3b8';
       label.style.setProperty('--osheet-option-color', color);
-      line.createDiv({ cls: 'osheet-metric-track' }).createDiv({ cls: 'osheet-metric-fill' })
+      line.createDiv('osheet-metric-track').createDiv('osheet-metric-fill')
         .setCssStyles({ width: `${rows.length ? count / rows.length * 100 : 0}%`, backgroundColor: color });
-      line.createSpan({ text: `${count} (${rows.length ? Math.round(count / rows.length * 100) : 0}%)`, cls: 'osheet-muted' });
+      line.createSpan({ text: `${count} · ${rows.length ? Math.round(count / rows.length * 100) : 0}%`, cls: 'osheet-muted' });
     });
 
-    const chart = host.createDiv('osheet-metrics-section');
-    chart.createEl('h3', { text: 'Application flow: Source → Status' });
+    const chart = dashboard.createDiv('osheet-metrics-section osheet-metrics-flow-panel');
+    const chartHead = chart.createDiv('osheet-metrics-section-head');
+    chartHead.createDiv({ cls: 'osheet-metrics-section-title', text: 'Application flow' });
+    chartHead.createDiv({ cls: 'osheet-muted', text: `${sourceCol ? sourceCol.name : 'All applications'} → ${statusCol ? statusCol.name : 'Status'}` });
     this.renderSheetSankey(chart, rows, sourceCol, statusCol);
   }
 
@@ -1943,7 +2104,7 @@ class SheetView extends TextFileView {
         const details = item.createDiv('osheet-cal-item-fields');
         values.forEach((col) => {
           const field = details.createDiv('osheet-cal-item-field');
-          field.createSpan({ cls: 'osheet-card-label', text:''});
+          field.createSpan({ cls: 'osheet-card-label', text: col.name + ':' });
           this.renderValue(field, col, row.cells[col.id]);
         });
       }

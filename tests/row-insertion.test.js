@@ -82,6 +82,7 @@ class FakeElement {
   addEventListener(event, callback) { this.listeners[event] = callback; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addClass(name) { this.className += ` ${name}`; }
+  setCssStyles(styles) { Object.assign(this.style, styles); return this; }
   findAll(className) {
     return this.children.flatMap((child) => [
       ...(child.className.split(/\s+/).includes(className) ? [child] : []),
@@ -162,6 +163,19 @@ test('view switcher uses icon buttons with accessible labels and selected state'
   assert.ok(tabs.every((tab) => tab.attributes.title === tab.attributes['aria-label']));
 });
 
+test('Metrics view exposes an accessible field-mapping control', () => {
+  const sheet = makeSheet([]);
+  sheet.view.type = 'metrics';
+  const view = makeView(sheet);
+  const host = new FakeElement('div');
+
+  view.renderToolbar(host);
+
+  const configure = host.findAll('osheet-btn').find((button) => button.attributes['aria-label'] === 'Configure metrics field mappings');
+  assert.ok(configure);
+  assert.equal(configure.text(), 'Configure metrics');
+});
+
 test('gallery configuration controls title, visible fields, and field order without removing data', () => {
   const sheet = Logic.normalize({
     columns: [
@@ -223,6 +237,7 @@ test('view configuration normalization removes deleted fields and preserves save
       config: {
         gallery: { titleField: 'role', fieldOrder: ['role', 'removed'], visibleFields: ['role', 'removed'] },
         calendar: { datePriority: ['applied', 'removed'], titleTemplate: '[Role] - [Company]' },
+        metrics: { statusColumnId: 'role', contactsColumnId: 'removed' },
       },
     },
   });
@@ -232,6 +247,8 @@ test('view configuration normalization removes deleted fields and preserves save
   assert.deepEqual(restored.view.config.gallery.visibleFields, ['role']);
   assert.deepEqual(restored.view.config.calendar.datePriority, ['applied']);
   assert.equal(restored.view.config.calendar.titleTemplate, '[Role] - [Company]');
+  assert.equal(restored.view.config.metrics.statusColumnId, 'role');
+  assert.equal(restored.view.config.metrics.contactsColumnId, null);
 });
 
 test('view configuration reset restores generated defaults instead of saved preferences', () => {
@@ -352,6 +369,76 @@ test('calendar uses per-row date priority, title templates, and selected visible
 
   sheet.view.config.calendar.titleTemplate = '[Missing] - [Role]';
   assert.equal(view.calendarTitle(sheet.rows[0], 'interview'), 'Engineer');
+});
+
+test('metrics use mapped fields, count pipeline stages, contacts, and explicit interview completions', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'phase', name: 'Pipeline Stage', type: 'select', options: ['Wishlist', 'In Progress', 'Applied', 'Screening', 'Offer', 'Accepted', 'Rejected', 'Withdrawn'] },
+      { id: 'people', name: 'People', type: 'list', options: ['Alex', 'Sam'] },
+      { id: 'round-result', name: 'Round Result', type: 'list', options: ['Scheduled', 'Completed'] },
+      { id: 'channel', name: 'Channel', type: 'text' },
+    ],
+    rows: [
+      { id: 'wishlist', cells: { phase: 'Wishlist' } },
+      { id: 'progress', cells: { phase: 'In Progress', 'round-result': ['Completed'] } },
+      { id: 'applied', cells: { phase: 'Applied', people: ['Alex'], 'round-result': ['Completed', 'Completed', 'Scheduled'] } },
+      { id: 'screening', cells: { phase: 'Screening', people: ['Alex', 'Sam'] } },
+      { id: 'offer', cells: { phase: 'Offer', people: ['Sam'] } },
+      { id: 'accepted', cells: { phase: 'Accepted' } },
+      { id: 'rejected', cells: { phase: 'Rejected' } },
+      { id: 'withdrawn', cells: { phase: 'Withdrawn' } },
+    ],
+    view: {
+      type: 'metrics',
+      config: {
+        metrics: {
+          statusColumnId: 'phase',
+          contactsColumnId: 'people',
+          interviewColumnId: 'round-result',
+          sourceColumnId: 'channel',
+        },
+      },
+    },
+  });
+  const view = makeView(sheet);
+  view.renderSheetSankey = () => {};
+  const host = new FakeElement('div');
+
+  view.renderMetrics(host, sheet.rows);
+
+  const values = Object.fromEntries(host.findAll('osheet-metric-card').map((card) => [
+    card.findAll('osheet-metric-label')[0].text(),
+    card.findAll('osheet-metric-value')[0].text(),
+  ]));
+  assert.deepEqual(values, {
+    'Total Applications': '8',
+    Submitted: '6',
+    'Active Pipeline': '4',
+    'Response Rate': '67%',
+    Wishlist: '1',
+    'In Progress': '1',
+    'Active Offers': '1',
+    'Offers Accepted': '1',
+    'Total Contacts': '4',
+    'Interviews Completed': '3',
+  });
+  assert.ok(host.findAll('osheet-metric-note')[0].text().includes('current view'));
+
+  delete sheet.view.config.metrics.statusColumnId;
+  sheet.view.kanbanCol = 'people';
+  const autoDetectedHost = new FakeElement('div');
+  view.renderMetrics(autoDetectedHost, sheet.rows);
+  const autoDetectedSubmitted = autoDetectedHost.findAll('osheet-metric-card')
+    .find((card) => card.findAll('osheet-metric-label')[0].text() === 'Submitted');
+  assert.equal(autoDetectedSubmitted.findAll('osheet-metric-value')[0].text(), '6');
+
+  delete sheet.view.config.metrics.interviewColumnId;
+  const noInterviewMapping = new FakeElement('div');
+  view.renderMetrics(noInterviewMapping, sheet.rows);
+  const interviewKpi = noInterviewMapping.findAll('osheet-metric-card')
+    .find((card) => card.findAll('osheet-metric-label')[0].text() === 'Interviews Completed');
+  assert.equal(interviewKpi.findAll('osheet-metric-value')[0].text(), '—');
 });
 
 test('custom link display text preserves note paths and canvas node targets', () => {
