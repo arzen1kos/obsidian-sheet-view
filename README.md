@@ -35,6 +35,10 @@
   - **Source Performance**: Breakdown analyzing which platforms yield the highest interview and offer conversion rates.
   - **Recent Activity Timeline**: Timestamped audit trail of recent status transitions across all applications.
 
+### ⚙️ Configurable Sheet Views
+
+Gallery, Kanban, and Calendar views include a **Configure** control for choosing visible fields and their display order. Gallery also supports a configurable card title field. Calendar supports `[Column name]` title templates and an ordered date priority; each row uses its first populated date. These settings are stored with the sheet, do not remove or alter column data, and default gracefully for existing sheets. Kanban card dragging and status updates remain unchanged.
+
 ### 📝 Native Markdown Notes & Data Storage
 
 - Each application is saved in its own Markdown folder below your designated applications folder (`Applications/{Company - Role}/` by default).

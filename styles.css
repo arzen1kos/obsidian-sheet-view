@@ -138,7 +138,11 @@
 .osheet-cal-daytop { display: flex; justify-content: space-between; align-items: center; font-size: var(--font-ui-smaller); }
 .osheet-cal-add { visibility: hidden; }
 .osheet-cal-day:hover .osheet-cal-add { visibility: visible; }
-.osheet-cal-item { padding: 1px 6px; border-radius: var(--radius-s); background: var(--background-modifier-hover); border-left: 3px solid var(--interactive-accent); font-size: var(--font-ui-smaller); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.osheet-cal-item { padding: 3px 6px; border-radius: var(--radius-s); background: var(--background-modifier-hover); border-left: 3px solid var(--interactive-accent); font-size: var(--font-ui-smaller); cursor: pointer; overflow: hidden; }
+.osheet-cal-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.osheet-cal-item-fields { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; }
+.osheet-cal-item-field { display: flex; align-items: center; gap: 3px; overflow: hidden; }
+.osheet-cal-item-field > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .osheet-cal-item:hover { background: var(--background-modifier-active-hover); }
 .osheet-cal-un { margin-top: 14px; }
 .osheet-cal-unlist { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
@@ -148,6 +152,12 @@
 .osheet-form { display: flex; flex-direction: column; gap: 10px; }
 .osheet-field-label { font-size: var(--font-ui-smaller); color: var(--text-muted); margin-bottom: 2px; }
 .osheet-field-input { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); }
+.osheet-view-config-setting { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(180px, 2fr); align-items: center; gap: 8px; margin: 8px 0 12px; }
+.osheet-view-config-setting .osheet-input { box-sizing: border-box; border-color: var(--background-modifier-border); }
+.osheet-view-config-list { display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow: auto; margin: 8px 0 16px; }
+.osheet-view-config-field { display: grid; grid-template-columns: 20px minmax(0, 1fr) 24px 24px; gap: 6px; align-items: center; padding: 2px 4px; border-bottom: 1px solid var(--background-modifier-border); }
+.osheet-view-config-date-field { grid-template-columns: minmax(0, 1fr) 24px 24px; }
+.osheet-view-config-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .osheet-modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .osheet-prompt-input { width: 100%; }
 .osheet-textarea { width: 100%; min-height: 160px; }
@@ -156,4 +166,5 @@
   .osheet-lane { flex-basis: 85%; }
   .osheet-cal { grid-template-columns: repeat(7, minmax(60px, 1fr)); }
   .osheet-cal-day { min-height: 64px; }
+  .osheet-view-config-setting { grid-template-columns: 1fr; gap: 4px; }
 }

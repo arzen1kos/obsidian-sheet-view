@@ -172,7 +172,7 @@ function blankSheet() {
     defaultColumnsVersion: 1,
     columns,
     rows: [{ id: uid(), cells: { [role.id]: 'Example row', [status.id]: 'Applied' } }],
-    view: { type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: status.id, calendarCol: dateApplied.id },
+    view: { type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: status.id, calendarCol: dateApplied.id, config: {} },
   };
 }
 
@@ -217,7 +217,7 @@ const Logic = {
       r.id = r.id || uid();
       if (!r.cells || typeof r.cells !== 'object') r.cells = {};
     });
-    d.view = Object.assign({ type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: null, calendarCol: null, galleryCol: null }, d.view || {});
+    d.view = Object.assign({ type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: null, calendarCol: null, galleryCol: null, config: {} }, d.view || {});
     if (!VIEWS.some((v) => v[0] === d.view.type)) d.view.type = 'table';
     if (!Array.isArray(d.view.filters)) d.view.filters = [];
     d.view.filters = d.view.filters.filter((f) => d.columns.some((c) => c.id === f.colId));
@@ -228,6 +228,22 @@ const Logic = {
     });
     if (d.view.sort && !d.columns.some((c) => c.id === d.view.sort.colId)) d.view.sort = null;
     if (!d.view.sort || typeof d.view.sortStale !== 'boolean') d.view.sortStale = false;
+    if (!d.view.config || typeof d.view.config !== 'object' || Array.isArray(d.view.config)) d.view.config = {};
+    Object.keys(d.view.config).forEach((viewName) => {
+      const config = d.view.config[viewName];
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        delete d.view.config[viewName];
+        return;
+      }
+      ['visibleFields', 'fieldOrder', 'datePriority'].forEach((key) => {
+        if (!Array.isArray(config[key])) return;
+        const valid = config[key].filter((id) => d.columns.some((col) => col.id === id) &&
+          (key !== 'datePriority' || d.columns.some((col) => col.id === id && col.type === 'date')));
+        config[key] = [...new Set(valid)];
+      });
+      if (config.titleField != null && !d.columns.some((col) => col.id === config.titleField)) config.titleField = null;
+      if (typeof config.titleTemplate !== 'string') config.titleTemplate = '';
+    });
     if (!d.columns.some((c) => c.id === d.view.galleryCol)) {
       const company = d.columns.find((c) => c.name.toLowerCase() === 'company');
       d.view.galleryCol = company ? company.id : null;
@@ -393,6 +409,48 @@ const Logic = {
     return changed;
   },
 };
+
+function defaultViewConfig(sheet, viewName) {
+  const fieldOrder = sheet.columns.map((col) => col.id);
+  if (viewName === 'gallery') {
+    const title = sheet.columns.find((col) => col.name.toLowerCase() === 'role') ||
+      sheet.columns.find((col) => col.id === sheet.view.galleryCol) || sheet.columns[0];
+    return { titleField: title ? title.id : null, visibleFields: fieldOrder.slice(), fieldOrder };
+  }
+  if (viewName === 'kanban') {
+    const group = sheet.columns.find((col) => col.id === sheet.view.kanbanCol && col.type === 'select') ||
+      sheet.columns.find((col) => col.type === 'select');
+    return { visibleFields: fieldOrder.filter((id) => !group || id !== group.id), fieldOrder };
+  }
+  const dates = sheet.columns.filter((col) => col.type === 'date').map((col) => col.id);
+  const primaryDate = dates.indexOf(sheet.view.calendarCol);
+  if (primaryDate > 0) dates.unshift(dates.splice(primaryDate, 1)[0]);
+  return { titleTemplate: '', visibleFields: [], fieldOrder, datePriority: dates };
+}
+
+function configuredFieldColumns(sheet, viewName) {
+  const config = sheet.view.config && sheet.view.config[viewName];
+  const defaults = defaultViewConfig(sheet, viewName);
+  const allIds = sheet.columns.map((col) => col.id);
+  const savedOrder = config && Array.isArray(config.fieldOrder) ? config.fieldOrder : defaults.fieldOrder;
+  const known = new Set(savedOrder);
+  const order = [...new Set(savedOrder.filter((id) => allIds.includes(id))), ...allIds.filter((id) => !known.has(id))];
+  const visible = new Set(config && Array.isArray(config.visibleFields) ? config.visibleFields : defaults.visibleFields);
+  return order
+    .filter((id) => visible.has(id) || !known.has(id))
+    .map((id) => sheet.columns.find((col) => col.id === id))
+    .filter(Boolean);
+}
+
+function configuredDatePriority(sheet) {
+  const config = sheet.view.config && sheet.view.config.calendar;
+  const defaults = defaultViewConfig(sheet, 'calendar');
+  const preferred = config && Array.isArray(config.datePriority) ? config.datePriority : defaults.datePriority;
+  const dateIds = sheet.columns.filter((col) => col.type === 'date').map((col) => col.id);
+  const valid = preferred.filter((id) => dateIds.includes(id));
+  return [...new Set([...valid, ...dateIds.filter((id) => !valid.includes(id))])]
+    .map((id) => sheet.columns.find((col) => col.id === id));
+}
 
 /* ------------------------------------------------------------------- modals */
 
@@ -578,6 +636,148 @@ class LinkDisplayModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+class ViewConfigModal extends Modal {
+  constructor(view, viewName) {
+    super(view.app);
+    this.view = view;
+    this.viewName = viewName;
+    this.columns = view.sheet.columns;
+    this.resetRequested = false;
+    this.loadDefaults();
+  }
+  loadDefaults(useSaved) {
+    const config = useSaved === false ? {} : this.view.sheet.view.config[this.viewName] || {};
+    const defaults = defaultViewConfig(this.view.sheet, this.viewName);
+    const savedOrder = Array.isArray(config.fieldOrder) ? config.fieldOrder : defaults.fieldOrder;
+    const validOrder = savedOrder.filter((id) => this.columns.some((col) => col.id === id));
+    this.fieldOrder = [...new Set([...validOrder, ...this.columns.map((col) => col.id).filter((id) => !validOrder.includes(id))])];
+    this.visibleFields = new Set(Array.isArray(config.visibleFields) ? config.visibleFields : defaults.visibleFields);
+    this.columns.forEach((col) => { if (!validOrder.includes(col.id)) this.visibleFields.add(col.id); });
+    this.titleField = this.columns.some((col) => col.id === config.titleField) ? config.titleField : defaults.titleField;
+    this.titleTemplate = typeof config.titleTemplate === 'string' ? config.titleTemplate : defaults.titleTemplate;
+    const datePriority = useSaved === false
+      ? defaults.datePriority
+      : configuredDatePriority(this.view.sheet).map((col) => col.id);
+    this.datePriority = Array.isArray(datePriority) ? datePriority.slice() : [];
+  }
+  onOpen() {
+    this.titleEl.setText(`${this.viewName[0].toUpperCase()}${this.viewName.slice(1)} view settings`);
+    this.renderForm();
+  }
+  renderForm() {
+    const content = this.contentEl;
+    content.empty();
+    if (this.viewName === 'gallery') {
+      const titleRow = content.createDiv('osheet-view-config-setting');
+      titleRow.createEl('label', { text: 'Card title field' });
+      const title = titleRow.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Gallery card title field' } });
+      title.createEl('option', { text: 'First visible field', value: '' });
+      this.columns.forEach((col) => title.createEl('option', { text: col.name, value: col.id }));
+      title.value = this.titleField || '';
+      on(title, 'change', () => { this.resetRequested = false; this.titleField = title.value || null; });
+    }
+    if (this.viewName === 'calendar') {
+      const titleRow = content.createDiv('osheet-view-config-setting');
+      titleRow.createEl('label', { text: 'Calendar title template' });
+      const template = titleRow.createEl('input', {
+        type: 'text',
+        cls: 'osheet-input',
+        value: this.titleTemplate,
+        placeholder: '[Field name] - [Another field]',
+        attr: { 'aria-label': 'Calendar title template' },
+      });
+      on(template, 'input', () => { this.resetRequested = false; this.titleTemplate = template.value; });
+      content.createDiv({ cls: 'osheet-muted', text: 'Use [Column name] placeholders. Missing or empty fields are omitted.' });
+    }
+
+    content.createEl('h3', { text: 'Visible fields and order' });
+    content.createDiv({ cls: 'osheet-muted', text: 'Toggle fields and use the arrows to change their display order.' });
+    const fieldList = content.createDiv('osheet-view-config-list');
+    this.fieldOrder.forEach((id, index) => {
+      const col = this.columns.find((item) => item.id === id);
+      if (!col) return;
+      const item = fieldList.createDiv('osheet-view-config-field');
+      const toggle = item.createEl('input', {
+        type: 'checkbox',
+        attr: { 'aria-label': `Show ${col.name}` },
+      });
+      toggle.checked = this.visibleFields.has(id);
+      on(toggle, 'change', () => {
+        this.resetRequested = false;
+        if (toggle.checked) this.visibleFields.add(id);
+        else this.visibleFields.delete(id);
+      });
+      item.createSpan({ text: col.name, cls: 'osheet-view-config-name' });
+      const up = item.createEl('button', { text: '↑', cls: 'osheet-icon-btn', attr: { 'aria-label': `Move ${col.name} up` } });
+      const down = item.createEl('button', { text: '↓', cls: 'osheet-icon-btn', attr: { 'aria-label': `Move ${col.name} down` } });
+      up.disabled = index === 0;
+      down.disabled = index === this.fieldOrder.length - 1;
+      on(up, 'click', () => { this.moveField(index, -1); this.renderForm(); });
+      on(down, 'click', () => { this.moveField(index, 1); this.renderForm(); });
+    });
+
+    if (this.viewName === 'calendar') {
+      content.createEl('h3', { text: 'Date field priority' });
+      content.createDiv({ cls: 'osheet-muted', text: 'For each row, the first non-empty date is used.' });
+      const dateList = content.createDiv('osheet-view-config-list');
+      this.datePriority.forEach((id, index) => {
+        const col = this.columns.find((item) => item.id === id && item.type === 'date');
+        if (!col) return;
+        const item = dateList.createDiv('osheet-view-config-field osheet-view-config-date-field');
+        item.createSpan({ text: `${index + 1}. ${col.name}`, cls: 'osheet-view-config-name' });
+        const up = item.createEl('button', { text: '↑', cls: 'osheet-icon-btn', attr: { 'aria-label': `Move ${col.name} higher in date priority` } });
+        const down = item.createEl('button', { text: '↓', cls: 'osheet-icon-btn', attr: { 'aria-label': `Move ${col.name} lower in date priority` } });
+        up.disabled = index === 0;
+        down.disabled = index === this.datePriority.length - 1;
+        on(up, 'click', () => { this.moveDate(index, -1); this.renderForm(); });
+        on(down, 'click', () => { this.moveDate(index, 1); this.renderForm(); });
+      });
+      if (!this.datePriority.length) dateList.createDiv({ cls: 'osheet-muted', text: 'Add a date column to configure date priority.' });
+    }
+
+    const foot = content.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Reset to defaults' }), 'click', () => this.resetView());
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Save', cls: 'mod-cta' }), 'click', () => this.save());
+  }
+  moveField(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= this.fieldOrder.length) return;
+    this.resetRequested = false;
+    [this.fieldOrder[index], this.fieldOrder[target]] = [this.fieldOrder[target], this.fieldOrder[index]];
+  }
+  moveDate(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= this.datePriority.length) return;
+    this.resetRequested = false;
+    [this.datePriority[index], this.datePriority[target]] = [this.datePriority[target], this.datePriority[index]];
+  }
+  resetView() {
+    this.resetRequested = true;
+    this.loadDefaults(false);
+    this.renderForm();
+  }
+  save() {
+    const settings = this.view.sheet.view.config;
+    const current = settings[this.viewName] || {};
+    const next = Object.assign({}, current, {
+      fieldOrder: this.fieldOrder.slice(),
+      visibleFields: this.fieldOrder.filter((id) => this.visibleFields.has(id)),
+    });
+    if (this.viewName === 'gallery') next.titleField = this.titleField;
+    if (this.viewName === 'calendar' && !this.resetRequested) {
+      next.titleTemplate = this.titleTemplate.trim();
+      next.datePriority = this.datePriority.slice();
+      this.view.sheet.view.calendarCol = this.datePriority[0] || null;
+    }
+    if (this.resetRequested) delete settings[this.viewName];
+    else settings[this.viewName] = next;
+    this.close();
+    this.view.changed();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
 class NoteSuggestModal extends FuzzySuggestModal {
   constructor(app, onChoose) {
     super(app);
@@ -750,9 +950,23 @@ class SheetView extends TextFileView {
       if (cols.length) {
         const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Date field' } });
         cols.forEach((c) => sel.createEl('option', { text: 'Date: ' + c.name, value: c.id }));
-        sel.value = (cols.find((c) => c.id === v.calendarCol) || cols[0]).id;
-        on(sel, 'change', () => { v.calendarCol = sel.value; this.changed(); });
+        sel.value = (configuredDatePriority(s)[0] || cols[0]).id;
+        on(sel, 'change', () => {
+          v.calendarCol = sel.value;
+          if (v.config.calendar && Array.isArray(v.config.calendar.datePriority)) {
+            v.config.calendar.datePriority = [sel.value, ...v.config.calendar.datePriority.filter((id) => id !== sel.value)];
+          }
+          this.changed();
+        });
       }
+    }
+    if (['gallery', 'kanban', 'calendar'].includes(v.type)) {
+      const configure = tools.createEl('button', {
+        text: 'Configure…',
+        cls: 'osheet-btn',
+        attr: { 'aria-label': `Configure ${v.type} view` },
+      });
+      on(configure, 'click', () => new ViewConfigModal(this, v.type).open());
     }
 
     const sortSel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Sort by' } });
@@ -1011,6 +1225,19 @@ class SheetView extends TextFileView {
   rowTitle(row, skipId) {
     const c = this.titleCol(skipId);
     return c ? Logic.cellText(c, row.cells[c.id]) : '';
+  }
+
+  calendarTitle(row, dateColumnId) {
+    const config = this.sheet.view.config.calendar;
+    const template = config && typeof config.titleTemplate === 'string' ? config.titleTemplate.trim() : '';
+    const fallback = this.rowTitle(row, dateColumnId) || 'Untitled';
+    if (!template) return fallback;
+    const title = template.replace(/\[([^\]]+)\]/g, (match, field) => {
+      const key = field.trim().toLowerCase();
+      const col = this.sheet.columns.find((item) => item.id === field.trim() || item.name.toLowerCase() === key);
+      return col && !isEmpty(row.cells[col.id]) ? Logic.cellText(col, row.cells[col.id]) : '';
+    }).replace(/\s+/g, ' ').replace(/^[\s\-–—|:]+|[\s\-–—|:]+$/g, '').trim();
+    return title || fallback;
   }
 
   titleCol(skipId) { return this.sheet.columns.find((c) => c.id !== skipId); }
@@ -1444,10 +1671,9 @@ class SheetView extends TextFileView {
   card(host, row, opts) {
     opts = opts || {};
     const s = this.sheet;
-    const tc = opts.titleCol || (opts.galleryHeader
-      ? s.columns.find((col) => col.id !== opts.skip &&
-        (!opts.companyCol || col.id !== opts.companyCol.id) &&
-        (!opts.contactCol || col.id !== opts.contactCol.id))
+    const fields = Array.isArray(opts.fields) ? opts.fields : s.columns;
+    const tc = opts.titleCol || (Array.isArray(opts.fields)
+      ? fields.find((col) => col.id !== opts.skip)
       : this.titleCol(opts.skip));
     const c = host.createDiv('osheet-card');
     if (opts.draggable) {
@@ -1474,7 +1700,7 @@ class SheetView extends TextFileView {
       }
     }
     c.createDiv({ cls: 'osheet-card-title', text: (tc ? Logic.cellText(tc, row.cells[tc.id]) : '') || 'Untitled' });
-    s.columns.forEach((col) => {
+    fields.forEach((col) => {
       if ((tc && col.id === tc.id) || col.id === opts.skip ||
         (opts.galleryHeader && [opts.companyCol, opts.contactCol].some((headerCol) => headerCol && headerCol.id === col.id))) return;
       const val = row.cells[col.id];
@@ -1492,21 +1718,25 @@ class SheetView extends TextFileView {
       host.createDiv({ cls: 'osheet-empty', text: this.sheet.rows.length ? 'No rows match the current filters.' : 'No rows yet. Use “+ New” to add one.' });
       return;
     }
-    const companyCol = this.sheet.columns.find((c) => c.name.toLowerCase() === 'company');
-    const contactCol = this.sheet.columns.find((c) => ['contact', 'contacts'].includes(c.name.toLowerCase()));
-    const roleCol = this.sheet.columns.find((c) => c.name.toLowerCase() === 'role');
-    const galleryCard = (skip) => ({
-      labels: true,
-      skip,
-      titleCol: roleCol && roleCol.id !== skip ? roleCol : undefined,
-      galleryHeader: true,
-      companyCol,
-      contactCol,
-    });
+    const config = this.sheet.view.config.gallery;
     const groupCol = this.sheet.columns.find((c) => c.id === this.sheet.view.galleryCol);
+    let galleryCard;
+    if (!config) {
+      const companyCol = this.sheet.columns.find((col) => col.name.toLowerCase() === 'company');
+      const contactCol = this.sheet.columns.find((col) => ['contact', 'contacts'].includes(col.name.toLowerCase()));
+      const roleCol = this.sheet.columns.find((col) => col.name.toLowerCase() === 'role');
+      galleryCard = { labels: true, titleCol: roleCol, galleryHeader: true, companyCol, contactCol };
+    } else {
+      const visibleFields = configuredFieldColumns(this.sheet, 'gallery');
+      const defaultTitle = defaultViewConfig(this.sheet, 'gallery').titleField;
+      const configuredTitle = Object.prototype.hasOwnProperty.call(config, 'titleField') ? config.titleField : defaultTitle;
+      const titleCol = this.sheet.columns.find((col) => col.id === configuredTitle) || visibleFields[0];
+      const galleryFields = visibleFields.filter((col) => !titleCol || col.id !== titleCol.id);
+      galleryCard = { labels: true, titleCol, fields: galleryFields };
+    }
     if (!groupCol) {
       const grid = host.createDiv('osheet-gallery');
-      rows.forEach((r) => this.card(grid, r, galleryCard(null)));
+      rows.forEach((r) => this.card(grid, r, galleryCard));
       return;
     }
     const groups = new Map();
@@ -1519,7 +1749,7 @@ class SheetView extends TextFileView {
       const section = host.createDiv('osheet-gallery-group');
       section.createEl('h3', { text: title, cls: 'osheet-gallery-group-title' });
       const grid = section.createDiv('osheet-gallery');
-      items.forEach((row) => this.card(grid, row, galleryCard(groupCol.id)));
+      items.forEach((row) => this.card(grid, row, config ? galleryCard : Object.assign({ skip: groupCol.id }, galleryCard)));
     });
   }
 
@@ -1677,7 +1907,7 @@ class SheetView extends TextFileView {
         if (l.key === null) delete row.cells[gc.id]; else row.cells[gc.id] = l.key;
         this.changed();
       });
-      l.rows.forEach((r) => this.card(list, r, { skip: gc.id, draggable: true }));
+      l.rows.forEach((r) => this.card(list, r, { fields: configuredFieldColumns(s, 'kanban'), draggable: true }));
       on(lane.createEl('button', { text: '+ New', cls: 'osheet-lane-add' }), 'click', () => {
         this.addRow(l.key === null ? {} : { [gc.id]: l.key }, true);
       });
@@ -1695,8 +1925,8 @@ class SheetView extends TextFileView {
 
   renderCalendar(host, rows) {
     const s = this.sheet, v = s.view;
-    const dcols = s.columns.filter((c) => c.type === 'date');
-    const dc = dcols.find((c) => c.id === v.calendarCol) || dcols[0];
+    const datePriority = configuredDatePriority(s);
+    const dc = datePriority[0];
     if (!dc) {
       this.emptyState(host, 'The calendar needs a Date column, and there is none yet.', 'Add a Date column', () => {
         const c = { id: uid(), name: 'Date', type: 'date' };
@@ -1704,6 +1934,21 @@ class SheetView extends TextFileView {
       });
       return;
     }
+    const visibleFields = configuredFieldColumns(s, 'calendar');
+    const renderItem = (container, row) => {
+      const item = container.createDiv('osheet-cal-item');
+      item.createDiv({ cls: 'osheet-cal-item-title', text: this.calendarTitle(row, dc.id) });
+      const values = visibleFields.filter((col) => !isEmpty(row.cells[col.id]));
+      if (values.length) {
+        const details = item.createDiv('osheet-cal-item-fields');
+        values.forEach((col) => {
+          const field = details.createDiv('osheet-cal-item-field');
+          field.createSpan({ cls: 'osheet-card-label', text:''});
+          this.renderValue(field, col, row.cells[col.id]);
+        });
+      }
+      on(item, 'click', () => new RowModal(this, row).open());
+    };
     if (!this.calMonth) { const n = new Date(); this.calMonth = { y: n.getFullYear(), m: n.getMonth() }; }
     const { y, m } = this.calMonth;
     const go = (delta) => { const d = new Date(y, m + delta, 1); this.calMonth = { y: d.getFullYear(), m: d.getMonth() }; this.renderBody(); };
@@ -1724,10 +1969,10 @@ class SheetView extends TextFileView {
 
     const byDate = new Map(), nodate = [];
     rows.forEach((r) => {
-      const d = r.cells[dc.id];
-      if (isEmpty(d)) { nodate.push(r); return; }
-      if (!byDate.has(d)) byDate.set(d, []);
-      byDate.get(d).push(r);
+      const key = datePriority.map((col) => parseDate(r.cells[col.id])).find(Boolean);
+      if (!key) { nodate.push(r); return; }
+      if (!byDate.has(key)) byDate.set(key, []);
+      byDate.get(key).push(r);
     });
 
     const today = ymd(new Date());
@@ -1740,19 +1985,13 @@ class SheetView extends TextFileView {
       on(top.createEl('button', { text: '+', cls: 'osheet-icon-btn osheet-cal-add', attr: { 'aria-label': 'Add on this day' } }), 'click', () => {
         this.addRow({ [dc.id]: key }, true);
       });
-      (byDate.get(key) || []).forEach((r) => {
-        const p = cell.createDiv({ cls: 'osheet-cal-item', text: this.rowTitle(r, dc.id) || 'Untitled' });
-        on(p, 'click', () => new RowModal(this, r).open());
-      });
+      (byDate.get(key) || []).forEach((r) => renderItem(cell, r));
     }
     if (nodate.length) {
       const un = host.createDiv('osheet-cal-un');
       un.createDiv({ cls: 'osheet-muted', text: `No date (${nodate.length})` });
       const wrap = un.createDiv('osheet-cal-unlist');
-      nodate.forEach((r) => {
-        const p = wrap.createDiv({ cls: 'osheet-cal-item', text: this.rowTitle(r, dc.id) || 'Untitled' });
-        on(p, 'click', () => new RowModal(this, r).open());
-      });
+      nodate.forEach((r) => renderItem(wrap, r));
     }
   }
 }
@@ -1855,4 +2094,7 @@ class SheetViewsPlugin extends Plugin {
 }
 
 module.exports = SheetViewsPlugin;
-module.exports._internals = { Logic, SheetView, RowModal, blankSheet, VIEWS, optionColor, splitLink, makeLink };
+module.exports._internals = {
+  Logic, SheetView, RowModal, ViewConfigModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
+  defaultViewConfig, configuredFieldColumns, configuredDatePriority,
+};
