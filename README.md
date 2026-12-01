@@ -216,4 +216,4 @@ Trade-offs: vault references are robust across Obsidian rename events, while ext
 
 ## 📄 License
 
-MIT © [cruisencode](https://github.com/cruisencode)
+MIT © [arzen1kos](https://github.com/arzen1kos)

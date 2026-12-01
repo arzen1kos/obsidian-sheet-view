@@ -21,39 +21,12 @@ const TYPE_ICON = Object.fromEntries(TYPES.map((t) => [t[0], t[2]]));
 const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const DEFAULT_STATUSES = [
-  'Wishlist',
-  'In Progress',
-  'Applied',
-  'Screening',
-  'Interviewing',
-  'Offer',
-  'Accepted',
-  'Rejected',
-  'Withdrawn',
-  'Ghosted'
-];
+const DEFAULT_STATUSES = ['Wishlist', 'Applied', 'Screening', 'Interviewing', 'Offer', 'Accepted', 'Rejected', 'Withdrawn', 'Ghosted'];
 const STATUS_COLORS = {
-  Wishlist: '#5a1205',
-  InProgress: '#fad60d',
-  Applied: '#00e1ff',
-  Screening: '#9900ff',
-  Interviewing: '#f212fa',
-  Offer: '#3af50b',
-  Accepted: '#00cf3e',
-  Rejected: '#8f6a6a',
-  Withdrawn: '#90a7c9',
-  Ghosted: '#beb8b5',
+  Wishlist: '#94a3b8', Applied: '#3b82f6', Screening: '#06b6d4', Interviewing: '#8b5cf6',
+  Offer: '#f59e0b', Accepted: '#10b981', Rejected: '#ef4444', Withdrawn: '#64748b', Ghosted: '#ea580c',
 };
-const COLOR_PALETTE = [
-  '#3b82f6',
-  '#8b5cf6',
-  '#ec4899',
-  '#06b6d4',
-  '#10b981',
-  '#f59e0b',
-  '#6366f1',
-  '#14b8a6'];
+const COLOR_PALETTE = ['#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#10b981', '#f59e0b', '#6366f1', '#14b8a6'];
 const safeColor = (value) => /^#[0-9a-f]{6}$/i.test(String(value || '')) ? value : '';
 const optionColor = (col, value) => safeColor(col && col.optionColors && col.optionColors[value]) || STATUS_COLORS[value] || COLOR_PALETTE[Math.abs(String(value).split('').reduce((n, c) => n + c.charCodeAt(0), 0)) % COLOR_PALETTE.length];
 
@@ -89,34 +62,17 @@ function parseDate(s) {
 }
 
 function blankSheet() {
-  const role = uid(), status = uid(), tags = uid(), due = uid(), note = uid();
+  const name = uid(), status = uid(), tags = uid(), due = uid(), note = uid();
   return {
     version: 1,
     columns: [
-      { id: category,
-        name: 'Category',
-        type: 'list',
-        options: [
-          'Developer', 
-          'AI', 
-          'QA', 
-          'Cybersecurity', 
-          'Helpdesk', 
-          'Retail', 
-          'Cleaner'
-        ]
-      },
-      {
-        id: role, 
-        name: 'Role', 
-        type: 'text'
-      },
+      { id: name, name: 'Name', type: 'text' },
       { id: status, name: 'Status', type: 'select', options: DEFAULT_STATUSES.slice(), optionColors: Object.assign({}, STATUS_COLORS) },
       { id: tags, name: 'Tags', type: 'list', options: [] },
       { id: due, name: 'Due', type: 'date' },
       { id: note, name: 'Note', type: 'link' },
     ],
-    rows: [{ id: uid(), cells: { [name]: 'Example row', [status]: 'Wishlist' } }],
+    rows: [{ id: uid(), cells: { [name]: 'Example row', [status]: 'Applied' } }],
     view: { type: 'table', filters: [], sort: null, kanbanCol: status, calendarCol: due },
   };
 }
