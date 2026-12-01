@@ -45,9 +45,15 @@
 .osheet-table .osheet-add-col { width: 36px; text-align: center; background: var(--background-secondary); }
 .osheet-table .osheet-pad { border: none; width: 36px; min-width: 36px; }
 .osheet-table th.osheet-rownum, .osheet-table td.osheet-rownum { width: 56px; min-width: 56px; text-align: center; background: var(--background-secondary); color: var(--text-faint); font-size: var(--font-ui-smaller); position: relative; }
-.osheet-row-actions { display: none; position: absolute; inset: 0; background: var(--background-secondary); align-items: center; justify-content: center; }
+.osheet-row-actions { display: none; position: absolute; z-index: 2; inset: 0; background: var(--background-secondary); align-items: center; justify-content: center; }
 .osheet-row-actions .osheet-icon-btn { width: 18px; min-width: 18px; padding: 0; }
 .osheet-table tr:hover .osheet-row-actions { display: flex; }
+.osheet-row-insert { position: absolute; z-index: 4; left: 50%; width: 18px; min-width: 18px; height: 18px; padding: 0; transform: translateX(-50%); border: 1px solid var(--background-modifier-border); border-radius: 50%; background: var(--background-primary); font-size: var(--font-ui-smaller); line-height: 16px; opacity: 0; pointer-events: none; }
+.osheet-row-insert-before { top: -9px; }
+.osheet-row-insert-after { bottom: -9px; }
+.osheet-table tr:hover .osheet-row-insert, .osheet-row-insert:focus-visible { opacity: 1; pointer-events: auto; }
+.osheet-sort-stale { color: var(--text-warning); }
+.osheet-sort-stale-flag { color: var(--text-warning); }
 .osheet-row-drag { cursor: grab; }
 .osheet-row-drag:active { cursor: grabbing; }
 .osheet-table tr.is-dragging { opacity: 0.45; }

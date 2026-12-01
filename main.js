@@ -148,7 +148,7 @@ function blankSheet() {
     defaultColumnsVersion: 1,
     columns,
     rows: [{ id: uid(), cells: { [role.id]: 'Example row', [status.id]: 'Applied' } }],
-    view: { type: 'table', filters: [], sort: null, kanbanCol: status.id, calendarCol: dateApplied.id },
+    view: { type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: status.id, calendarCol: dateApplied.id },
   };
 }
 
@@ -193,7 +193,7 @@ const Logic = {
       r.id = r.id || uid();
       if (!r.cells || typeof r.cells !== 'object') r.cells = {};
     });
-    d.view = Object.assign({ type: 'table', filters: [], sort: null, kanbanCol: null, calendarCol: null, galleryCol: null }, d.view || {});
+    d.view = Object.assign({ type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: null, calendarCol: null, galleryCol: null }, d.view || {});
     if (!VIEWS.some((v) => v[0] === d.view.type)) d.view.type = 'table';
     if (!Array.isArray(d.view.filters)) d.view.filters = [];
     d.view.filters = d.view.filters.filter((f) => d.columns.some((c) => c.id === f.colId));
@@ -203,6 +203,7 @@ const Logic = {
       if (!ops.some((o) => o[0] === f.op)) { f.op = ops[0][0]; f.value = ''; }
     });
     if (d.view.sort && !d.columns.some((c) => c.id === d.view.sort.colId)) d.view.sort = null;
+    if (!d.view.sort || typeof d.view.sortStale !== 'boolean') d.view.sortStale = false;
     if (!d.columns.some((c) => c.id === d.view.galleryCol)) {
       const company = d.columns.find((c) => c.name.toLowerCase() === 'company');
       d.view.galleryCol = company ? company.id : null;
@@ -322,7 +323,7 @@ const Logic = {
       const c = columns.find((x) => x.id === f.colId);
       return c ? Logic.matches(r, c, f) : true;
     }));
-    return Logic.sortRows(out, columns, view.sort);
+    return view.sort && !view.sortStale ? Logic.sortRows(out, columns, view.sort) : out;
   },
 
   convert(v, from, to, resolve) {
@@ -726,11 +727,20 @@ class SheetView extends TextFileView {
     sortSel.value = v.sort ? v.sort.colId : '';
     on(sortSel, 'change', () => {
       v.sort = sortSel.value ? { colId: sortSel.value, dir: v.sort ? v.sort.dir : 'asc' } : null;
+      v.sortStale = false;
       this.changed();
     });
     if (v.sort) {
       const d = tools.createEl('button', { text: v.sort.dir === 'desc' ? '↓' : '↑', cls: 'osheet-btn', attr: { 'aria-label': 'Toggle sort direction' } });
-      on(d, 'click', () => { v.sort.dir = v.sort.dir === 'desc' ? 'asc' : 'desc'; this.changed(); });
+      on(d, 'click', () => { v.sort.dir = v.sort.dir === 'desc' ? 'asc' : 'desc'; v.sortStale = false; this.changed(); });
+      if (v.sortStale) {
+        const refresh = tools.createEl('button', {
+          text: '↻ Reapply sort',
+          cls: 'osheet-btn osheet-sort-stale',
+          attr: { 'aria-label': 'Sort is stale; reapply sort', title: 'Manual row order differs from the active sort.' },
+        });
+        on(refresh, 'click', () => this.reapplySort());
+      }
     }
 
     const fb = tools.createEl('button', { text: 'Filter' + (v.filters.length ? ` (${v.filters.length})` : ''), cls: 'osheet-btn' + (this.showFilters ? ' is-active' : '') });
@@ -804,6 +814,38 @@ class SheetView extends TextFileView {
     return row;
   }
 
+  insertRowAt(index) {
+    const sheet = this.sheet, view = sheet.view;
+    let visible = Logic.visibleRows(sheet);
+    if (view.sort && !view.sortStale) {
+      const visibleIds = new Set(visible.map((row) => row.id));
+      let next = 0;
+      sheet.rows = sheet.rows.map((row) => visibleIds.has(row.id) ? visible[next++] : row);
+      visible = Logic.visibleRows(sheet);
+    }
+
+    const requestedPosition = Number.isFinite(index) ? Math.trunc(index) : visible.length;
+    const position = Math.max(0, Math.min(visible.length, requestedPosition));
+    const nextRow = visible[position];
+    const lastRow = visible[visible.length - 1];
+    const insertAt = nextRow
+      ? sheet.rows.findIndex((row) => row.id === nextRow.id)
+      : lastRow
+        ? sheet.rows.findIndex((row) => row.id === lastRow.id) + 1
+        : sheet.rows.length;
+    const row = { id: uid(), cells: {} };
+    sheet.rows.splice(insertAt, 0, row);
+    if (view.sort) view.sortStale = true;
+    this.changed();
+    return row;
+  }
+
+  reapplySort() {
+    if (!this.sheet.view.sort || !this.sheet.view.sortStale) return;
+    this.sheet.view.sortStale = false;
+    this.changed();
+  }
+
   deleteRow(row) {
     this.sheet.rows = this.sheet.rows.filter((r) => r.id !== row.id);
     this.changed();
@@ -822,7 +864,7 @@ class SheetView extends TextFileView {
     s.columns = s.columns.filter((c) => c.id !== col.id);
     s.rows.forEach((r) => { delete r.cells[col.id]; });
     v.filters = v.filters.filter((f) => f.colId !== col.id);
-    if (v.sort && v.sort.colId === col.id) v.sort = null;
+    if (v.sort && v.sort.colId === col.id) { v.sort = null; v.sortStale = false; }
     if (v.kanbanCol === col.id) v.kanbanCol = null;
     if (v.calendarCol === col.id) v.calendarCol = null;
     this.changed();
@@ -849,7 +891,8 @@ class SheetView extends TextFileView {
   }
 
   reorderRows(sourceId, targetId, after) {
-    if (this.sheet.view.sort) return;
+    const view = this.sheet.view;
+    if (view.sort && !view.sortStale) return;
     const visible = Logic.visibleRows(this.sheet);
     const from = visible.findIndex((row) => row.id === sourceId);
     const to = visible.findIndex((row) => row.id === targetId);
@@ -862,6 +905,7 @@ class SheetView extends TextFileView {
     const visibleIds = new Set(visible.map((item) => item.id));
     let index = 0;
     this.sheet.rows = this.sheet.rows.map((item) => visibleIds.has(item.id) ? ordered[index++] : item);
+    if (view.sort) view.sortStale = true;
     this.changed();
   }
 
@@ -979,9 +1023,9 @@ class SheetView extends TextFileView {
     TYPES.forEach(([k, label]) => menu.addItem((i) => i.setTitle('Type: ' + label).setChecked(col.type === k).onClick(() => this.changeType(col, k))));
     menu.addSeparator();
     const sorted = (dir) => v.sort && v.sort.colId === col.id && v.sort.dir === dir;
-    menu.addItem((i) => i.setTitle('Sort ascending').setIcon('arrow-up').setChecked(!!sorted('asc')).onClick(() => { v.sort = { colId: col.id, dir: 'asc' }; this.changed(); }));
-    menu.addItem((i) => i.setTitle('Sort descending').setIcon('arrow-down').setChecked(!!sorted('desc')).onClick(() => { v.sort = { colId: col.id, dir: 'desc' }; this.changed(); }));
-    if (v.sort && v.sort.colId === col.id) menu.addItem((i) => i.setTitle('Clear sort').onClick(() => { v.sort = null; this.changed(); }));
+    menu.addItem((i) => i.setTitle('Sort ascending').setIcon('arrow-up').setChecked(!!sorted('asc')).onClick(() => { v.sort = { colId: col.id, dir: 'asc' }; v.sortStale = false; this.changed(); }));
+    menu.addItem((i) => i.setTitle('Sort descending').setIcon('arrow-down').setChecked(!!sorted('desc')).onClick(() => { v.sort = { colId: col.id, dir: 'desc' }; v.sortStale = false; this.changed(); }));
+    if (v.sort && v.sort.colId === col.id) menu.addItem((i) => i.setTitle('Clear sort').onClick(() => { v.sort = null; v.sortStale = false; this.changed(); }));
     menu.addItem((i) => i.setTitle('Filter by this column').setIcon('filter').onClick(() => this.addFilter(col.id)));
     if (col.type === 'select' || col.type === 'list') {
       menu.addItem((i) => i.setTitle('Edit options…').setIcon('list').onClick(() => {
@@ -1181,6 +1225,7 @@ class SheetView extends TextFileView {
 
   renderTable(host, rows) {
     const s = this.sheet, v = s.view;
+    const rowReorderingBlocked = !!(v.sort && !v.sortStale);
     const wrap = host.createDiv('osheet-table-wrap');
     const table = wrap.createEl('table', { cls: 'osheet-table' });
     const colgroup = table.createEl('colgroup');
@@ -1201,6 +1246,7 @@ class SheetView extends TextFileView {
       inner.createSpan({ cls: 'osheet-type-icon', text: TYPE_ICON[col.type] });
       inner.createSpan({ cls: 'osheet-th-name', text: col.name });
       if (v.sort && v.sort.colId === col.id) inner.createSpan({ cls: 'osheet-th-flag', text: v.sort.dir === 'desc' ? '↓' : '↑' });
+      if (v.sort && v.sortStale && v.sort.colId === col.id) inner.createSpan({ cls: 'osheet-th-flag osheet-sort-stale-flag', text: 'stale' });
       if (v.filters.some((f) => f.colId === col.id)) inner.createSpan({ cls: 'osheet-th-flag', text: 'filtered' });
       on(th, 'click', (e) => {
         if (this.suppressColumnClick) {
@@ -1294,20 +1340,34 @@ class SheetView extends TextFileView {
       const tr = tb.createEl('tr');
       const num = tr.createEl('td', { cls: 'osheet-rownum' });
       num.createSpan({ cls: 'osheet-rownum-n', text: String(ri + 1) });
+      const addInsertButton = (index, position, label) => {
+        const button = num.createEl('button', {
+          text: '+',
+          cls: `osheet-icon-btn osheet-row-insert osheet-row-insert-${position}`,
+          attr: { 'aria-label': label, title: label, draggable: 'false' },
+        });
+        on(button, 'click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.insertRowAt(index);
+        });
+      };
+      addInsertButton(ri, 'before', `Insert row before row ${ri + 1}`);
+      if (ri === rows.length - 1) addInsertButton(ri + 1, 'after', `Insert row after row ${ri + 1}`);
       const acts = num.createSpan('osheet-row-actions');
       on(acts.createEl('button', { text: '⤢', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Open row' } }), 'click', () => new RowModal(this, row).open());
       const dragHandle = acts.createEl('button', {
         text: '⠿',
         cls: 'osheet-icon-btn osheet-row-drag',
         attr: {
-          'aria-label': v.sort ? 'Clear sorting to reorder rows' : 'Drag to reorder row',
-          title: v.sort ? 'Clear sorting to reorder rows' : 'Drag to reorder row',
-          draggable: v.sort ? 'false' : 'true',
+          'aria-label': rowReorderingBlocked ? 'Reapply or clear sorting to reorder rows' : 'Drag to reorder row',
+          title: rowReorderingBlocked ? 'Reapply or clear sorting to reorder rows' : 'Drag to reorder row',
+          draggable: rowReorderingBlocked ? 'false' : 'true',
         },
       });
-      if (v.sort) dragHandle.disabled = true;
+      if (rowReorderingBlocked) dragHandle.disabled = true;
       on(dragHandle, 'dragstart', (e) => {
-        if (v.sort) { e.preventDefault(); return; }
+        if (rowReorderingBlocked) { e.preventDefault(); return; }
         this.dragId = row.id;
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', row.id);
@@ -1322,14 +1382,14 @@ class SheetView extends TextFileView {
         });
       });
       on(tr, 'dragover', (e) => {
-        if (!this.dragId || v.sort) return;
+        if (!this.dragId || rowReorderingBlocked) return;
         e.preventDefault();
         const after = e.clientY > tr.getBoundingClientRect().top + tr.offsetHeight / 2;
         tr.toggleClass('is-drop-before', !after);
         tr.toggleClass('is-drop-after', after);
       });
       on(tr, 'drop', (e) => {
-        if (!this.dragId || v.sort) return;
+        if (!this.dragId || rowReorderingBlocked) return;
         e.preventDefault();
         const sourceId = this.dragId;
         const after = e.clientY > tr.getBoundingClientRect().top + tr.offsetHeight / 2;

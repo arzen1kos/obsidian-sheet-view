@@ -1,0 +1,8 @@
+{
+  "devDependencies": {
+    "copyfiles": "^2.4.1"
+  },
+  "scripts": {
+    "deploy-plugin": "node -e \"const fs=require('fs');const path='C:/Users/arsen/OneDrive/Notebook/sandbox-obsidian-plugin/.obsidian/plugins/arzenikos-sheet-views';['main.js','manifest.json','styles.css'].forEach(f=>fs.copyFileSync(f,path+'/'+f));console.log('Plugin deployed');\""
+  }
+}
