@@ -31,7 +31,10 @@ try {
   Module._load = originalLoad;
 }
 
-const { Logic, SheetView, InterviewModal, WebsiteDisplayModal, ViewConfigModal, splitLink, makeLink } = plugin._internals;
+const {
+  Logic, SheetView, InterviewModal, WebsiteDisplayModal, CsvImportModal, ViewConfigModal,
+  parseCsvText, serializeCsv, prepareCsvImport, encodeCsvList, decodeCsvList, splitLink, makeLink,
+} = plugin._internals;
 
 function makeSheet(rows, options) {
   options = options || {};
@@ -69,6 +72,7 @@ class FakeElement {
     this.textContent = options.text || '';
     this.listeners = {};
     this.value = options.value || '';
+    this.checked = !!options.checked;
     this.style = { setProperty() {} };
   }
 
@@ -92,6 +96,80 @@ class FakeElement {
   }
   text() { return this.textContent + this.children.map((child) => child.text()).join(''); }
 }
+
+test('pagination slices filtered rows and clamps the current page', () => {
+  const rows = Array.from({ length: 60 }, (_, index) =>
+    row(`row-${index}`, index % 2 === 0 ? `Keep ${index}` : `Skip ${index}`));
+  const sheet = Logic.normalize({
+    columns: [{ id: 'name', name: 'Name', type: 'text' }],
+    rows,
+    view: {
+      type: 'table',
+      filters: [{ colId: 'name', op: 'contains', value: 'Keep' }],
+      sort: null,
+      pageSize: 10,
+    },
+  });
+  const view = makeView(sheet);
+  view.bodyHost = new FakeElement('div');
+  view.currentPage = 100;
+  let displayedRows, displayedOffset, pagination;
+  view.renderTable = (host, pageRows, offset) => {
+    displayedRows = pageRows;
+    displayedOffset = offset;
+  };
+  view.renderPagination = (host, page) => { pagination = page; };
+
+  view.renderBody();
+
+  assert.equal(pagination.total, 30);
+  assert.equal(pagination.page, 2);
+  assert.equal(pagination.pageCount, 3);
+  assert.equal(displayedOffset, 20);
+  assert.deepEqual(displayedRows.map((item) => item.id), Array.from({ length: 10 }, (_, index) => `row-${40 + index * 2}`));
+  assert.equal(Logic.normalize({ columns: [], rows: [] }).view.pageSize, 25);
+});
+
+test('pagination controls save the selected page size and return to the first page', () => {
+  const sheet = Logic.normalize({ columns: [], rows: [] });
+  const view = makeView(sheet);
+  view.currentPage = 2;
+  const host = new FakeElement('div');
+
+  view.renderPagination(host, {
+    startIndex: 50,
+    endIndex: 60,
+    total: 60,
+    page: 2,
+    pageSize: 25,
+    pageCount: 3,
+  });
+
+  assert.ok(host.text().includes('Showing 51–60 of 60'));
+  const sizeSelect = host.findAll('osheet-pagination-size')[0];
+  sizeSelect.value = '50';
+  sizeSelect.listeners.change();
+  assert.equal(sheet.view.pageSize, 50);
+  assert.equal(view.currentPage, 0);
+  assert.equal(view.changeCount, 1);
+});
+
+test('Website table column can shrink below the standard column minimum', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'website', name: 'Website', type: 'url', width: 40 },
+      { id: 'other-url', name: 'Other URL', type: 'url', width: 40 },
+    ],
+    rows: [],
+  });
+  const view = makeView(sheet);
+  const host = new FakeElement('div');
+
+  view.renderTable(host, []);
+
+  assert.deepEqual(sheet.columns.map((col) => col.width), [40, 80]);
+  assert.deepEqual(host.findAll('osheet-resize-handle').map((handle) => handle.attributes['aria-valuemin']), ['40', '80']);
+});
 
 test('inserting between sorted rows materializes the displayed order and marks sort stale', () => {
   const sheet = makeSheet([row('b', 'B'), row('a', 'A')]);
@@ -286,6 +364,226 @@ test('Website display can use a selected field as link text without changing sto
   save.listeners.click();
   assert.equal(sheet.view.config.website, undefined);
   assert.equal(view.changeCount, 2);
+});
+
+test('CSV parser and serializer preserve quotes, newlines, URLs, links, dates, and list values', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'company', name: 'Company', type: 'text' },
+      { id: 'skills', name: 'Skills', type: 'list', options: [] },
+      { id: 'website', name: 'Website', type: 'url' },
+      { id: 'note', name: 'Note', type: 'link' },
+      { id: 'date', name: 'Date', type: 'date' },
+      { id: 'salary', name: 'Salary', type: 'money' },
+    ],
+    rows: [
+      {
+        id: 'row-1',
+        cells: {
+          company: 'Acme, Inc.\nNorth',
+          skills: ['C++; tools', 'R&D\\Ops'],
+          website: 'https://careers.example.com/jobs/1?a=2&b=3',
+          note: 'Hiring.canvas#node-1',
+          date: '2026-11-30',
+          salary: { min: 90000, max: 110000 },
+        },
+      },
+      { id: 'row-2', cells: { company: 'Filtered row' } },
+    ],
+  });
+  sheet.view.filters.push({ colId: 'company', op: 'contains', value: 'no match' });
+  const csv = serializeCsv(sheet);
+  const parsed = parseCsvText(`\uFEFF${csv}`);
+
+  assert.deepEqual(parsed.headers, sheet.columns.map((col) => col.name));
+  assert.equal(parsed.rows.length, 2);
+  assert.equal(parsed.rows[0][0], 'Acme, Inc.\nNorth');
+  assert.deepEqual(decodeCsvList(parsed.rows[0][1]), sheet.rows[0].cells.skills);
+  assert.equal(parsed.rows[0][2], sheet.rows[0].cells.website);
+  assert.equal(parsed.rows[0][3], sheet.rows[0].cells.note);
+  assert.equal(parsed.rows[0][4], '2026-11-30');
+  assert.deepEqual(JSON.parse(parsed.rows[0][5]), { min: 90000, max: 110000 });
+  assert.equal(encodeCsvList(sheet.rows[0].cells.skills), parsed.rows[0][1]);
+  const duplicateHeaders = parseCsvText('Name,Name,\r\nA,B,C');
+  assert.deepEqual(duplicateHeaders.headers, ['Name', 'Name (2)', 'Column 3']);
+  assert.throws(() => parseCsvText('"unclosed field'), /unclosed quoted field/i);
+});
+
+test('CSV import infers clear types and merges by column name without mutating existing rows', () => {
+  const parsed = parseCsvText([
+    'Company,Date Applied,Skills,Website,New Field',
+    'Imported Co,2026-01-02,"C++; Testing",https://careers.example.com/job,extra',
+    'Second Co,not-a-date,"AI; Support","http://[",',
+  ].join('\r\n'));
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'company', name: 'Company', type: 'text' },
+      { id: 'applied', name: 'Date Applied', type: 'date' },
+      { id: 'skills', name: 'Skills', type: 'list', options: [] },
+      { id: 'website', name: 'Website', type: 'url' },
+    ],
+    rows: [{ id: 'existing', cells: { company: 'Existing Co', applied: '2025-12-01' } }],
+  });
+
+  const plan = prepareCsvImport(parsed, sheet);
+
+  assert.equal(plan.columns.length, 1);
+  assert.equal(plan.columns[0].name, 'New Field');
+  assert.equal(plan.columns[0].type, 'text');
+  assert.deepEqual(plan.rows[0].cells.skills, ['C++', 'Testing']);
+  assert.equal(plan.rows[0].cells.applied, '2026-01-02');
+  assert.equal(plan.rows[1].cells.applied, 'not-a-date');
+  assert.equal(plan.rows[1].cells.website, 'http://[');
+  assert.equal(plan.warningCount, 2);
+  assert.equal(sheet.rows.length, 1);
+  assert.equal(sheet.rows[0].cells.company, 'Existing Co');
+  assert.equal(sheet.columns.length, 4);
+  assert.equal(plan.conversions['List (multiple)'], 2);
+
+  const inferred = prepareCsvImport(parseCsvText([
+    'Start Date,Portal,Tags,Description,No Header',
+    '2026-02-03,https://example.com,"One; Two",Plain text,',
+  ].join('\n')), null);
+  assert.deepEqual(inferred.columns.map((col) => col.type), ['date', 'url', 'list', 'text', 'text']);
+  assert.deepEqual(inferred.rows[0].cells[inferred.columns[2].id], ['One', 'Two']);
+});
+
+test('CSV import can map columns, create renamed columns, and exclude sources', () => {
+  const parsed = parseCsvText('Organization,Applied On,Unused\nAcme,2026-03-04,ignore');
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'company', name: 'Company', type: 'text' },
+      { id: 'applied', name: 'Date Applied', type: 'date' },
+    ],
+    rows: [{ id: 'existing', cells: { company: 'Keep me' } }],
+  });
+  const mappings = [
+    { mode: 'existing', columnId: 'company' },
+    { mode: 'new', name: 'Imported Date' },
+    { mode: 'exclude' },
+  ];
+
+  const plan = prepareCsvImport(parsed, sheet, mappings);
+
+  assert.equal(plan.columns.length, 1);
+  assert.equal(plan.columns[0].name, 'Imported Date');
+  assert.equal(plan.columns[0].type, 'date');
+  assert.equal(plan.mappedColumnCount, 2);
+  assert.equal(plan.rows[0].cells.company, 'Acme');
+  assert.equal(plan.rows[0].cells[plan.columns[0].id], '2026-03-04');
+  assert.equal(Object.keys(plan.rows[0].cells).length, 2);
+  assert.equal(sheet.rows[0].cells.company, 'Keep me');
+  assert.throws(() => prepareCsvImport(parsed, sheet, [
+    { mode: 'existing', columnId: 'company' },
+    { mode: 'existing', columnId: 'company' },
+    { mode: 'exclude' },
+  ]), /different destination/i);
+});
+
+test('CSV import can treat the first record as data when the file has no header', () => {
+  const parsed = parseCsvText('Acme,Engineer\nGlobex,Designer', false);
+  assert.deepEqual(parsed.headers, ['Column 1', 'Column 2']);
+  assert.deepEqual(parsed.rows, [['Acme', 'Engineer'], ['Globex', 'Designer']]);
+  assert.equal(parsed.hasHeader, false);
+
+  const plan = prepareCsvImport(parsed, null);
+  assert.equal(plan.rows.length, 2);
+  assert.equal(plan.rows[0].cells[plan.columns[0].id], 'Acme');
+  const excludedPlan = prepareCsvImport(parsed, null, [
+    { mode: 'new', name: 'Employer' },
+    { mode: 'exclude' },
+  ]);
+  assert.equal(excludedPlan.columns.length, 1);
+  assert.equal(excludedPlan.columns[0].name, 'Employer');
+  assert.equal(Object.keys(excludedPlan.rows[0].cells).length, 1);
+});
+
+test('CSV import actions are available in the toolbar and append without overwriting existing rows', async () => {
+  const sheet = Logic.normalize({
+    columns: [{ id: 'name', name: 'Name', type: 'text' }],
+    rows: [{ id: 'existing', cells: { name: 'Keep me' } }],
+  });
+  const view = makeView(sheet);
+  const parsed = parseCsvText('Name,Status\r\nImported,Applied');
+  const preview = Object.create(CsvImportModal.prototype);
+  preview.view = view;
+  preview.parsed = parsed;
+  preview.filename = 'applications.csv';
+  preview.contentEl = new FakeElement('div');
+  preview.titleEl = { setText() {} };
+  preview.close = () => {};
+  preview.onOpen();
+  const target = preview.contentEl.findAll('osheet-csv-target')[0].children[1];
+  assert.equal(preview.headerToggle.checked, true);
+  preview.headerToggle.checked = false;
+  preview.headerToggle.listeners.change();
+  assert.equal(preview.parsed.rows.length, 2);
+  assert.deepEqual(preview.parsed.headers, ['Column 1', 'Column 2']);
+  preview.headerToggle.checked = true;
+  preview.headerToggle.listeners.change();
+  assert.ok(preview.summary.text().includes('Rows: 1'));
+  assert.ok(preview.summary.text().includes('CSV columns: 2'));
+  target.value = 'new';
+  target.listeners.change();
+  assert.ok(preview.summary.text().includes('New sheet columns: 2'));
+  assert.equal(preview.importButton.textContent, 'Create new sheet');
+  target.value = 'current';
+  target.listeners.change();
+
+  const toolbar = new FakeElement('div');
+  view.showFilters = false;
+  view.renderToolbar(toolbar);
+  assert.deepEqual(toolbar.findAll('osheet-btn').map((button) => button.text()).slice(-3), ['+ New', 'Export CSV', 'Import CSV']);
+
+  await preview.applyImport();
+
+  assert.equal(sheet.rows.length, 2);
+  assert.equal(sheet.rows[0].cells.name, 'Keep me');
+  assert.equal(sheet.rows[1].cells.name, 'Imported');
+  assert.equal(sheet.columns.length, 2);
+  assert.equal(sheet.columns[1].name, 'Status');
+  assert.equal(view.changeCount, 1);
+});
+
+test('CSV import into a new sheet creates a unique .osheet file and opens it', async () => {
+  const parsed = parseCsvText('Company,Website\r\nAcme,https://example.com');
+  const existing = new Set(['Imported - Jobs.osheet']);
+  const created = [];
+  let openedPath = '';
+  const view = {
+    sheet: Logic.blank(),
+    app: {
+      vault: {
+        getAbstractFileByPath(path) { return existing.has(path) ? { path } : null; },
+        async create(path, data) {
+          const file = { path, data };
+          existing.add(path);
+          created.push(file);
+          return file;
+        },
+      },
+      workspace: { getLeaf() { return { async openFile(file) { openedPath = file.path; } }; } },
+    },
+  };
+  const modal = Object.create(CsvImportModal.prototype);
+  modal.view = view;
+  modal.filename = 'Jobs.csv';
+  modal.parsed = parsed;
+  modal.contentEl = new FakeElement('div');
+  modal.titleEl = { setText() {} };
+  modal.close = () => {};
+  modal.onOpen();
+  modal.target.value = 'new';
+  modal.target.listeners.change();
+
+  await modal.applyImport();
+
+  assert.equal(created.length, 1);
+  assert.equal(created[0].path, 'Imported - Jobs (2).osheet');
+  assert.equal(openedPath, created[0].path);
+  const restored = Logic.parse(created[0].data);
+  assert.equal(restored.rows[0].cells[restored.columns[0].id], 'Acme');
+  assert.equal(restored.columns[1].type, 'url');
 });
 
 test('gallery configuration controls title, visible fields, and field order without removing data', () => {

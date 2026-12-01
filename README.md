@@ -25,6 +25,14 @@ Switch seamlessly between multiple representations of the same data:
 
 All views operate on the same underlying sheet and stay synchronised.
 
+### Pagination
+
+Table, Gallery, Kanban, List, and Calendar views show 25 filtered and sorted entries per page by default. Choose 10, 25, 50, 100, or 250 entries per page; the page size is saved with the sheet. Metrics continue to use all rows matching the current filters.
+
+### CSV Import and Export
+
+Use **Export CSV** to export every row and column in the current sheet, regardless of active filters or sorting. **Import CSV** previews row counts and conversion warnings before you append rows to the open sheet or create a separate `.osheet`. Choose whether the first row contains column names, then map each CSV column to an existing column, a new column, or exclude it. Existing rows are not overwritten. Export preserves ISO dates, URLs, and note/canvas links. Multi-select values use semicolons as separators, with delimiter characters escaped.
+
 ---
 
 ### ◫ Flexible Columns
@@ -36,6 +44,8 @@ Supported field types:
 - List (single)
 - List (multiple)
 - Date
+
+Table columns can be resized, and the Website column can be narrowed to 40 px with the remaining URL text clipped.
 - Salary Range (NZD)
 - Obsidian Link
 

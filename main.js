@@ -23,6 +23,8 @@ const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t[0], t[1]]));
 const TYPE_ICON = Object.fromEntries(TYPES.map((t) => [t[0], t[2]]));
 const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['list', 'List'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
 const VIEW_ICON = { table: 'table', gallery: 'image', kanban: 'columns', list: 'list', calendar: 'calendar', metrics: 'bar-chart-3' };
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100, 250];
+const DEFAULT_PAGE_SIZE = 25;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DEFAULT_CATEGORIES = ['AI', 'Developer', 'QA', 'Helpdesk', 'IoT', 'Cybersecurity', 'General IT', 'Others', 'Retail', 'Project Manager'];
@@ -93,6 +95,22 @@ const moneyText = (value) => {
 /* ------------------------------------------------------------------ helpers */
 
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+const isWebsiteColumn = (col) => col && col.type === 'url' && col.name.trim().toLowerCase() === 'website';
+function paginateRows(rows, page, pageSize) {
+  const size = PAGE_SIZE_OPTIONS.includes(Number(pageSize)) ? Number(pageSize) : DEFAULT_PAGE_SIZE;
+  const pageCount = Math.max(1, Math.ceil(rows.length / size));
+  const currentPage = Math.max(0, Math.min(pageCount - 1, Math.floor(Number(page) || 0)));
+  const startIndex = currentPage * size;
+  return {
+    rows: rows.slice(startIndex, startIndex + size),
+    page: currentPage,
+    pageSize: size,
+    pageCount,
+    startIndex,
+    endIndex: Math.min(startIndex + size, rows.length),
+    total: rows.length,
+  };
+}
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const isEmpty = (v) => v == null || v === '' || (Array.isArray(v) && v.length === 0);
@@ -150,6 +168,228 @@ function interviewDateTimeLabel(value, includeDate) {
   return includeDate
     ? date.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     : date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+function buildCsvImportData(records, hasHeader) {
+  const nonBlank = records.filter((row) => row.some((value) => value !== ''));
+  if (!nonBlank.length) throw new Error('CSV file is empty.');
+
+  const rawHeaders = hasHeader ? nonBlank.shift() : [];
+  const width = nonBlank.reduce((max, row) => Math.max(max, row.length), rawHeaders.length);
+  const headers = [], used = new Set();
+  for (let i = 0; i < width; i++) {
+    const base = String(rawHeaders[i] || '').trim() || `Column ${i + 1}`;
+    let name = base, suffix = 2;
+    while (used.has(name.toLowerCase())) name = `${base} (${suffix++})`;
+    used.add(name.toLowerCase());
+    headers.push(name);
+  }
+  return {
+    headers,
+    rows: nonBlank.map((row) => headers.map((_, index) => row[index] || '')),
+    hasHeader,
+    rawRecords: records,
+  };
+}
+
+function parseCsvText(text, hasHeader) {
+  const source = String(text || '').replace(/^\uFEFF/, '');
+  const records = [];
+  let record = [], field = '', quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (quoted) {
+      if (ch === '"' && source[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && !field) quoted = true;
+    else if (ch === ',') { record.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && source[i + 1] === '\n') i++;
+      record.push(field);
+      records.push(record);
+      record = [];
+      field = '';
+    } else field += ch;
+  }
+  if (quoted) throw new Error('CSV contains an unclosed quoted field.');
+  if (field || record.length) {
+    record.push(field);
+    records.push(record);
+  }
+  return buildCsvImportData(records, hasHeader !== false);
+}
+
+function encodeCsvList(values) {
+  return asList(values).map((value) => String(value).replace(/\\/g, '\\\\').replace(/;/g, '\\;')).join('; ');
+}
+
+function decodeCsvList(value) {
+  const items = [];
+  let item = '';
+  const text = String(value || '');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\' && ['\\', ';'].includes(text[i + 1])) item += text[++i];
+    else if (ch === ';') { if (item.trim()) items.push(item.trim()); item = ''; }
+    else item += ch;
+  }
+  if (item.trim()) items.push(item.trim());
+  return items;
+}
+
+function csvCellText(col, value) {
+  if (isEmpty(value)) return '';
+  if (col.type === 'list') return encodeCsvList(value);
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function serializeCsv(sheet) {
+  const escape = (value) => {
+    const text = String(value == null ? '' : value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = [sheet.columns.map((col) => escape(col.name)).join(',')];
+  sheet.rows.forEach((row) => {
+    lines.push(sheet.columns.map((col) => escape(csvCellText(col, row.cells[col.id]))).join(','));
+  });
+  return lines.join('\r\n');
+}
+
+function csvDateValue(value) {
+  const text = String(value == null ? '' : value).trim();
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (match && text.includes('T') && !Number.isFinite(Date.parse(text))) return '';
+  if (match) {
+    const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    return date.getUTCFullYear() === Number(match[1]) &&
+      date.getUTCMonth() === Number(match[2]) - 1 &&
+      date.getUTCDate() === Number(match[3]) ? text : '';
+  }
+  return parseDate(text);
+}
+
+function inferCsvType(name, values) {
+  const nonEmpty = values.filter((value) => String(value).trim() !== '');
+  if (!nonEmpty.length) return 'text';
+  const label = String(name).trim().toLowerCase();
+  const isoDates = nonEmpty.every((value) =>
+    /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(String(value).trim()) && !!csvDateValue(value));
+  if (isoDates || (/\bdate\b/.test(label) && nonEmpty.every((value) => !!csvDateValue(value)))) return 'date';
+  if (['url', 'website', 'web address'].includes(label) ||
+      nonEmpty.every((value) => /^https?:\/\//i.test(String(value).trim()) && !!websiteUrl(value))) return 'url';
+  if (nonEmpty.some((value) => decodeCsvList(value).length > 1)) return 'list';
+  return 'text';
+}
+
+function convertCsvValue(raw, col) {
+  if (raw === '') return { empty: true };
+  if (col.type === 'list') return { value: decodeCsvList(raw), conversion: 'List (multiple)' };
+  if (col.type === 'date') {
+    const date = csvDateValue(raw);
+    return date
+      ? { value: date, conversion: 'Date' }
+      : { value: raw, warning: `“${col.name}” value “${raw}” is not a valid date; kept unchanged.` };
+  }
+  if (col.type === 'url' && !websiteUrl(raw)) {
+    return { value: raw, warning: `“${col.name}” value “${raw}” is not a valid URL; kept unchanged.` };
+  }
+  if (col.type === 'money') {
+    let value = null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' &&
+          (parsed.min == null || Number.isFinite(Number(parsed.min))) &&
+          (parsed.max == null || Number.isFinite(Number(parsed.max)))) value = parsed;
+    } catch (_) { /* try the existing money text conversion below */ }
+    if (!value) {
+      const converted = Logic.convert(raw, 'text', 'money');
+      if (converted && typeof converted === 'object') value = converted;
+    }
+    return value
+      ? { value, conversion: 'Money range' }
+      : { value: raw, warning: `“${col.name}” value “${raw}” could not be converted to a money range; kept unchanged.` };
+  }
+  return { value: raw };
+}
+
+function validateCsvMappings(parsed, targetSheet, mappings) {
+  const existing = targetSheet ? targetSheet.columns : [];
+  const destinations = new Set();
+  let included = 0;
+  for (let index = 0; index < parsed.headers.length; index++) {
+    const mapping = mappings && mappings[index] || { mode: 'auto' };
+    if (mapping.mode === 'exclude') continue;
+    included++;
+    let destination;
+    if (mapping.mode === 'existing') {
+      const column = existing.find((item) => item.id === mapping.columnId);
+      if (!column) return `The selected existing column for “${parsed.headers[index]}” is unavailable.`;
+      destination = `existing:${column.id}`;
+    } else if (mapping.mode === 'new') {
+      const name = String(mapping.name || parsed.headers[index]).trim();
+      if (!name) return `Enter a name for the new “${parsed.headers[index]}” column.`;
+      if (existing.some((item) => item.name.trim().toLowerCase() === name.toLowerCase())) {
+        return `“${name}” already exists. Map the source to that existing column or choose a different name.`;
+      }
+      destination = `new:${name.toLowerCase()}`;
+    } else {
+      const column = existing.find((item) => item.name.trim().toLowerCase() === parsed.headers[index].toLowerCase());
+      destination = column ? `existing:${column.id}` : `new:${parsed.headers[index].trim().toLowerCase()}`;
+    }
+    if (destinations.has(destination)) return 'Each source column must map to a different destination.';
+    destinations.add(destination);
+  }
+  return included ? '' : 'Choose at least one source column to import.';
+}
+
+function prepareCsvImport(parsed, targetSheet, mappings) {
+  const existing = targetSheet ? targetSheet.columns : [];
+  const mappingError = validateCsvMappings(parsed, targetSheet, mappings);
+  if (mappingError) throw new Error(mappingError);
+  const mappedColumns = parsed.headers.map((name, index) => {
+    const mapping = mappings && mappings[index] || { mode: 'auto' };
+    const values = parsed.rows.map((row) => row[index] || '');
+    if (mapping.mode === 'exclude') return { sourceIndex: index, excluded: true };
+    const match = mapping.mode === 'existing'
+      ? existing.find((col) => col.id === mapping.columnId)
+      : mapping.mode === 'auto'
+        ? existing.find((col) => col.name.trim().toLowerCase() === name.toLowerCase())
+        : null;
+    const column = match || {
+      id: uid(),
+      name: mapping.mode === 'new' ? String(mapping.name || name).trim() : name,
+      type: inferCsvType(name, values),
+    };
+    if (!match && column.type === 'list') column.options = [];
+    return { sourceIndex: index, column, isNew: !match };
+  });
+  const warnings = [], conversions = {};
+  let warningCount = 0;
+  const rows = parsed.rows.map((values, rowIndex) => {
+    const cells = {};
+    mappedColumns.filter((item) => !item.excluded).forEach(({ sourceIndex, column }) => {
+      const raw = values[sourceIndex] || '';
+      if (raw === '') return;
+      const result = convertCsvValue(raw, column);
+      if (result.conversion) conversions[result.conversion] = (conversions[result.conversion] || 0) + 1;
+      if (result.warning) {
+        warningCount++;
+        if (warnings.length < 5) warnings.push(`Row ${rowIndex + (parsed.hasHeader === false ? 1 : 2)}: ${result.warning}`);
+      }
+      if (!result.empty) cells[column.id] = result.value;
+    });
+    return { id: uid(), cells };
+  });
+  return {
+    columns: mappedColumns.filter((item) => !item.excluded && (!targetSheet || item.isNew)).map((item) => item.column),
+    rows,
+    mappedColumnCount: mappedColumns.filter((item) => !item.excluded).length,
+    conversions,
+    warnings,
+    warningCount,
+  };
 }
 
 function defaultColumns() {
@@ -211,7 +451,7 @@ const Logic = {
       if (!TYPE_LABEL[c.type]) c.type = 'text';
       if (c.width != null) {
         const width = Number(c.width);
-        if (Number.isFinite(width)) c.width = Math.max(80, Math.min(1200, width));
+        if (Number.isFinite(width)) c.width = Math.max(isWebsiteColumn(c) ? 40 : 80, Math.min(1200, width));
         else delete c.width;
       } else {
         delete c.width;
@@ -242,6 +482,8 @@ const Logic = {
       }
     });
     d.view = Object.assign({ type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: null, calendarCol: null, galleryCol: null, config: {} }, d.view || {});
+    const pageSize = Number(d.view.pageSize);
+    d.view.pageSize = PAGE_SIZE_OPTIONS.includes(pageSize) ? pageSize : DEFAULT_PAGE_SIZE;
     if (!VIEWS.some((v) => v[0] === d.view.type)) d.view.type = 'table';
     if (!Array.isArray(d.view.filters)) d.view.filters = [];
     d.view.filters = d.view.filters.filter((f) => d.columns.some((c) => c.id === f.colId));
@@ -595,6 +837,201 @@ class WebsiteDisplayModal extends Modal {
       this.close();
       this.view.changed();
     });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class CsvImportModal extends Modal {
+  constructor(view, parsed, filename) {
+    super(view.app);
+    this.view = view;
+    this.parsed = parsed;
+    this.filename = filename || 'import.csv';
+  }
+  onOpen() {
+    this.titleEl.setText('Import CSV');
+    this.contentEl.createDiv({
+      cls: 'osheet-muted',
+      text: 'Review the import summary before applying. Existing rows are never overwritten; imports into the open sheet append rows.',
+    });
+    this.mappings = this.parsed.headers.map(() => ({ mode: 'auto' }));
+    const headerRow = this.contentEl.createDiv('osheet-csv-header');
+    this.headerToggle = headerRow.createEl('input', {
+      type: 'checkbox',
+      attr: { 'aria-label': 'First row contains column names' },
+    });
+    this.headerToggle.checked = this.parsed.hasHeader !== false;
+    headerRow.createEl('span', { text: 'First row contains column names' });
+    on(this.headerToggle, 'change', () => {
+      this.parsed = buildCsvImportData(this.parsed.rawRecords, this.headerToggle.checked);
+      this.mappings = this.parsed.headers.map(() => ({ mode: 'auto' }));
+      this.renderMappingControls();
+      this.updateSummary();
+    });
+
+    const targetRow = this.contentEl.createDiv('osheet-csv-target');
+    targetRow.createEl('label', { text: 'Import destination' });
+    this.target = targetRow.createEl('select', {
+      cls: 'osheet-select',
+      attr: { 'aria-label': 'Import destination' },
+    });
+    this.target.createEl('option', { text: 'Currently open sheet (append rows)', value: 'current' });
+    this.target.createEl('option', { text: 'Create a new sheet', value: 'new' });
+    this.mappingHost = this.contentEl.createDiv('osheet-csv-mappings');
+    this.summary = this.contentEl.createDiv('osheet-csv-summary');
+    this.importButton = null;
+    on(this.target, 'change', () => {
+      if (this.target.value === 'new') {
+        this.mappings = this.mappings.map((mapping) => mapping.mode === 'existing' ? { mode: 'auto' } : mapping);
+      }
+      this.renderMappingControls();
+      this.updateSummary();
+    });
+
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    this.importButton = foot.createEl('button', { text: 'Append rows', cls: 'mod-cta' });
+    on(this.importButton, 'click', () => this.applyImport());
+    this.renderMappingControls();
+    this.updateSummary();
+  }
+  renderMappingControls() {
+    this.mappingHost.empty();
+    const current = this.target.value !== 'new';
+    const existing = current ? this.view.sheet.columns : [];
+    this.parsed.headers.forEach((name, index) => {
+      const row = this.mappingHost.createDiv('osheet-csv-map-row');
+      row.createEl('span', { cls: 'osheet-csv-map-label', text: name });
+      const select = row.createEl('select', {
+        cls: 'osheet-select osheet-csv-map-select',
+        attr: { 'aria-label': `Map CSV column ${name}` },
+      });
+      select.createEl('option', { text: 'Create new column', value: 'new' });
+      existing.forEach((column) => {
+        select.createEl('option', { text: `Use existing: ${column.name}`, value: `existing:${column.id}` });
+      });
+      select.createEl('option', { text: 'Exclude column', value: 'exclude' });
+
+      const mapping = this.mappings[index] || { mode: 'auto' };
+      const match = mapping.mode === 'auto'
+        ? existing.find((column) => column.name.trim().toLowerCase() === name.toLowerCase())
+        : null;
+      const mode = mapping.mode === 'auto' ? (match ? `existing:${match.id}` : 'new') :
+        mapping.mode === 'existing' ? `existing:${mapping.columnId}` : mapping.mode;
+      select.value = mode;
+      on(select, 'change', () => {
+        if (select.value === 'exclude') this.mappings[index] = { mode: 'exclude' };
+        else if (select.value === 'new') {
+          this.mappings[index] = {
+            mode: 'new',
+            name: mapping.mode === 'new' ? mapping.name : name,
+          };
+        } else {
+          this.mappings[index] = { mode: 'existing', columnId: select.value.slice('existing:'.length) };
+        }
+        this.renderMappingControls();
+        this.updateSummary();
+      });
+
+      if (mode === 'new') {
+        const nameInput = row.createEl('input', {
+          type: 'text',
+          cls: 'osheet-input osheet-csv-map-name',
+          value: mapping.mode === 'new' ? mapping.name : name,
+          attr: { 'aria-label': `New column name for ${name}` },
+        });
+        on(nameInput, 'input', () => {
+          this.mappings[index] = { mode: 'new', name: nameInput.value };
+          this.updateSummary();
+        });
+      }
+    });
+  }
+  updateSummary() {
+    this.summary.empty();
+    const current = this.target.value !== 'new';
+    const targetSheet = current ? this.view.sheet : null;
+    this.mappingError = validateCsvMappings(this.parsed, targetSheet, this.mappings);
+    this.plan = this.mappingError ? null : prepareCsvImport(this.parsed, targetSheet, this.mappings);
+    this.summary.createDiv({ cls: 'osheet-csv-summary-count', text: `Rows: ${this.parsed.rows.length}` });
+    this.summary.createDiv({ cls: 'osheet-csv-summary-count', text: `CSV columns: ${this.parsed.headers.length}` });
+    if (this.plan) {
+      this.summary.createDiv({
+        cls: 'osheet-csv-summary-count',
+        text: `Columns to import: ${this.plan.mappedColumnCount}`,
+      });
+      this.summary.createDiv({
+        cls: 'osheet-csv-summary-count',
+        text: current ? `New columns to add: ${this.plan.columns.length}` : `New sheet columns: ${this.plan.columns.length}`,
+      });
+      const conversions = Object.entries(this.plan.conversions).map(([name, count]) => `${name}: ${count}`).join(' · ');
+      this.summary.createDiv({
+        cls: 'osheet-csv-summary-count',
+        text: conversions ? `Type conversions: ${conversions}` : 'Type conversions: none',
+      });
+    }
+    if (this.mappingError) {
+      this.summary.createDiv({ cls: 'osheet-csv-warning', text: this.mappingError });
+    } else if (this.plan.warningCount) {
+      this.summary.createDiv({
+        cls: 'osheet-csv-warning',
+        text: `${this.plan.warningCount} value(s) could not be converted and will be kept unchanged:`,
+      });
+      this.plan.warnings.forEach((warning) => {
+        this.summary.createDiv({ cls: 'osheet-csv-warning-item', text: warning });
+      });
+      if (this.plan.warningCount > this.plan.warnings.length) {
+        this.summary.createDiv({ cls: 'osheet-muted', text: `And ${this.plan.warningCount - this.plan.warnings.length} more warning(s).` });
+      }
+    }
+    this.summary.createDiv({
+      cls: 'osheet-muted',
+      text: 'List (multiple) values use semicolons as separators. Existing filters and sorting remain unchanged.',
+    });
+    if (this.importButton) {
+      this.importButton.textContent = current ? 'Append rows' : 'Create new sheet';
+      this.importButton.disabled = !!this.mappingError;
+    }
+  }
+  async applyImport() {
+    this.updateSummary();
+    if (this.mappingError) {
+      new Notice(this.mappingError);
+      return;
+    }
+    this.importButton.disabled = true;
+    try {
+      if (this.target.value !== 'new') {
+        this.view.sheet.columns.push(...this.plan.columns);
+        this.view.sheet.rows.push(...this.plan.rows);
+        this.view.changed();
+        this.close();
+        new Notice(`Imported ${this.plan.rows.length} row(s) and added ${this.plan.columns.length} column(s).`);
+        return;
+      }
+      const sheet = Logic.normalize({
+        version: 1,
+        columns: this.plan.columns,
+        rows: this.plan.rows,
+        view: { type: 'table', filters: [], sort: null, sortStale: false, config: {} },
+      });
+      const stem = this.filename.replace(/\.csv$/i, '').replace(/[<>:"/\\|?*\x00-\x1f#^]/g, '-').replace(/[. ]+$/g, '').trim() || 'CSV Import';
+      const base = `Imported - ${stem}`;
+      let path = `${base}.osheet`, suffix = 2;
+      while (this.view.app.vault.getAbstractFileByPath(path)) path = `${base} (${suffix++}).osheet`;
+      const file = await this.view.app.vault.create(path, JSON.stringify(sheet, null, 2));
+      this.close();
+      try {
+        await this.view.app.workspace.getLeaf(true).openFile(file);
+      } catch (error) {
+        new Notice(`Created ${path}, but could not open it: ${error.message}`);
+        return;
+      }
+      new Notice(`Created ${path} with ${this.plan.rows.length} row(s).`);
+    } catch (error) {
+      this.importButton.disabled = false;
+      new Notice(`CSV import failed: ${error.message}`);
+    }
   }
   onClose() { this.contentEl.empty(); }
 }
@@ -1146,6 +1583,7 @@ class SheetView extends TextFileView {
     this.error = null;
     this.showFilters = false;
     this.calMonth = null;
+    this.currentPage = 0;
     this.needsRefresh = false;
     this.dragId = null;
     this.bodyHost = null;
@@ -1165,14 +1603,47 @@ class SheetView extends TextFileView {
       this.error = null;
       if (this.file && this.file.path === SINGLETON_SHEET_PATH) updatedDefaults = Logic.ensureDefaultColumns(this.sheet);
     } catch (e) { this.sheet = null; this.error = e; }
-    if (clear) { this.showFilters = false; this.calMonth = null; }
+    if (clear) { this.showFilters = false; this.calMonth = null; this.currentPage = 0; }
     if (updatedDefaults) this.requestSave();
     this.render();
   }
 
-  clear() { this.sheet = null; this.raw = ''; this.bodyHost = null; this.contentEl.empty(); }
+  clear() { this.sheet = null; this.raw = ''; this.bodyHost = null; this.currentPage = 0; this.contentEl.empty(); }
 
   changed() { this.requestSave(); this.render(); }
+
+  exportCsv() {
+    try {
+      const csv = serializeCsv(this.sheet);
+      const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      const base = this.file && this.file.path ? this.file.path.split('/').pop().replace(/\.osheet$/i, '') : 'Sheet';
+      anchor.href = url;
+      anchor.download = `${base || 'Sheet'}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      new Notice(`CSV export failed: ${error.message}`);
+    }
+  }
+
+  importCsvFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = parseCsvText(String(reader.result || ''));
+        new CsvImportModal(this, parsed, file.name).open();
+      } catch (error) {
+        new Notice(`CSV import failed: ${error.message}`);
+      }
+    };
+    reader.onerror = () => new Notice(`Could not read CSV file “${file.name}”.`);
+    try { reader.readAsText(file); }
+    catch (error) { new Notice(`Could not read CSV file “${file.name}”: ${error.message}`); }
+  }
 
   // Save without re-rendering (keeps focus while typing in table cells).
   lite() {
@@ -1206,16 +1677,62 @@ class SheetView extends TextFileView {
     if (!host) return;
     const keep = { t: host.scrollTop, l: host.scrollLeft };
     host.empty();
-    const rows = Logic.visibleRows(this.sheet);
-    switch (this.sheet.view.type) {
-      case 'gallery': this.renderGallery(host, rows); break;
-      case 'kanban': this.renderKanban(host, rows); break;
-      case 'list': this.renderList(host, rows); break;
-      case 'calendar': this.renderCalendar(host, rows); break;
-      case 'metrics': this.renderMetrics(host, rows); break;
-      default: this.renderTable(host, rows);
+    const allRows = Logic.visibleRows(this.sheet);
+    if (this.sheet.view.type === 'metrics') {
+      this.renderMetrics(host, allRows);
+      host.scrollTop = keep.t;
+      host.scrollLeft = keep.l;
+      return;
     }
+    const page = paginateRows(allRows, this.currentPage, this.sheet.view.pageSize);
+    this.currentPage = page.page;
+    switch (this.sheet.view.type) {
+      case 'gallery': this.renderGallery(host, page.rows); break;
+      case 'kanban': this.renderKanban(host, page.rows); break;
+      case 'list': this.renderList(host, page.rows); break;
+      case 'calendar': this.renderCalendar(host, page.rows); break;
+      default: this.renderTable(host, page.rows, page.startIndex);
+    }
+    if (page.total) this.renderPagination(host, page);
     host.scrollTop = keep.t; host.scrollLeft = keep.l;
+  }
+
+  renderPagination(host, page) {
+    const controls = host.createDiv('osheet-pagination');
+    controls.createSpan({
+      cls: 'osheet-pagination-count',
+      text: `Showing ${page.startIndex + 1}–${page.endIndex} of ${page.total}`,
+    });
+    const sizeLabel = controls.createEl('label', { cls: 'osheet-pagination-size-label', text: 'Rows per page' });
+    const sizeSelect = sizeLabel.createEl('select', {
+      cls: 'osheet-select osheet-pagination-size',
+      attr: { 'aria-label': 'Rows per page' },
+    });
+    PAGE_SIZE_OPTIONS.forEach((size) => sizeSelect.createEl('option', { text: String(size), value: String(size) }));
+    sizeSelect.value = String(page.pageSize);
+    on(sizeSelect, 'change', () => {
+      this.sheet.view.pageSize = Number(sizeSelect.value);
+      this.currentPage = 0;
+      this.changed();
+    });
+    const previous = controls.createEl('button', {
+      text: 'Previous',
+      cls: 'osheet-btn',
+      attr: { type: 'button', 'aria-label': 'Previous page' },
+    });
+    previous.disabled = page.page === 0;
+    on(previous, 'click', () => { this.currentPage = page.page - 1; this.renderBody(); });
+    controls.createSpan({
+      cls: 'osheet-pagination-page',
+      text: `Page ${page.page + 1} of ${page.pageCount}`,
+    });
+    const next = controls.createEl('button', {
+      text: 'Next',
+      cls: 'osheet-btn',
+      attr: { type: 'button', 'aria-label': 'Next page' },
+    });
+    next.disabled = page.page >= page.pageCount - 1;
+    on(next, 'click', () => { this.currentPage = page.page + 1; this.renderBody(); });
   }
 
   renderToolbar(root) {
@@ -1228,7 +1745,7 @@ class SheetView extends TextFileView {
         attr: { type: 'button', 'aria-label': label, 'aria-pressed': String(v.type === k), title: label },
       });
       setIcon(b, VIEW_ICON[k]);
-      on(b, 'click', () => { v.type = k; this.changed(); });
+      on(b, 'click', () => { v.type = k; this.currentPage = 0; this.changed(); });
     });
 
     const tools = bar.createDiv('osheet-tools');
@@ -1328,6 +1845,21 @@ class SheetView extends TextFileView {
 
     const nb = tools.createEl('button', { text: '+ New', cls: 'osheet-btn mod-cta' });
     on(nb, 'click', () => this.addRow({}, v.type !== 'table'));
+
+    const exportButton = tools.createEl('button', { text: 'Export CSV', cls: 'osheet-btn' });
+    on(exportButton, 'click', () => this.exportCsv());
+    const csvInput = tools.createEl('input', {
+      type: 'file',
+      cls: 'osheet-csv-input',
+      attr: { accept: '.csv,text/csv', 'aria-label': 'Choose CSV file to import' },
+    });
+    on(csvInput, 'change', () => {
+      const file = csvInput.files && csvInput.files[0];
+      csvInput.value = '';
+      if (file) this.importCsvFile(file);
+    });
+    const importButton = tools.createEl('button', { text: 'Import CSV', cls: 'osheet-btn' });
+    on(importButton, 'click', () => csvInput.click());
   }
 
   renderFilters(root) {
@@ -1848,8 +2380,9 @@ class SheetView extends TextFileView {
 
   /* ---- table */
 
-  renderTable(host, rows) {
+  renderTable(host, rows, rowOffset) {
     const s = this.sheet, v = s.view;
+    rowOffset = rowOffset || 0;
     const rowReorderingBlocked = !!(v.sort && !v.sortStale);
     const wrap = host.createDiv('osheet-table-wrap');
     const table = wrap.createEl('table', { cls: 'osheet-table' });
@@ -1865,7 +2398,9 @@ class SheetView extends TextFileView {
     const hr = table.createEl('thead').createEl('tr');
     hr.createEl('th', { cls: 'osheet-rownum' });
     s.columns.forEach((col) => {
-      const th = hr.createEl('th', { cls: 'osheet-th' });
+      const websiteColumn = isWebsiteColumn(col);
+      const minWidth = websiteColumn ? 40 : 80;
+      const th = hr.createEl('th', { cls: `osheet-th${websiteColumn ? ' osheet-th-website' : ''}` });
       th.setAttribute('draggable', 'true');
       const inner = th.createDiv('osheet-th-inner');
       inner.createSpan({ cls: 'osheet-type-icon', text: TYPE_ICON[col.type] });
@@ -1919,7 +2454,7 @@ class SheetView extends TextFileView {
           role: 'separator',
           'aria-orientation': 'vertical',
           'aria-label': `Resize ${col.name} column`,
-          'aria-valuemin': '80',
+          'aria-valuemin': String(minWidth),
           'aria-valuemax': '1200',
           'aria-valuenow': String(col.width || 170),
           tabindex: '0',
@@ -1927,7 +2462,7 @@ class SheetView extends TextFileView {
         },
       });
       const setWidth = (width) => {
-        col.width = Math.max(80, Math.min(1200, Math.round(width)));
+        col.width = Math.max(minWidth, Math.min(1200, Math.round(width)));
         columnElements.get(col.id).style.width = `${col.width}px`;
         resize.setAttribute('aria-valuenow', String(col.width));
       };
@@ -1962,9 +2497,10 @@ class SheetView extends TextFileView {
 
     const tb = table.createEl('tbody');
     rows.forEach((row, ri) => {
+      const displayIndex = rowOffset + ri;
       const tr = tb.createEl('tr');
       const num = tr.createEl('td', { cls: 'osheet-rownum' });
-      num.createSpan({ cls: 'osheet-rownum-n', text: String(ri + 1) });
+      num.createSpan({ cls: 'osheet-rownum-n', text: String(displayIndex + 1) });
       const addInsertButton = (index, position, label) => {
         const button = num.createEl('button', {
           text: '+',
@@ -1977,8 +2513,8 @@ class SheetView extends TextFileView {
           this.insertRowAt(index);
         });
       };
-      addInsertButton(ri, 'before', `Insert row before row ${ri + 1}`);
-      if (ri === rows.length - 1) addInsertButton(ri + 1, 'after', `Insert row after row ${ri + 1}`);
+      addInsertButton(displayIndex, 'before', `Insert row before row ${displayIndex + 1}`);
+      if (ri === rows.length - 1) addInsertButton(displayIndex + 1, 'after', `Insert row after row ${displayIndex + 1}`);
       const acts = num.createSpan('osheet-row-actions');
       on(acts.createEl('button', { text: '⤢', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Open row' } }), 'click', () => new RowModal(this, row).open());
       const dragHandle = acts.createEl('button', {
@@ -2031,7 +2567,7 @@ class SheetView extends TextFileView {
         new ConfirmModal(this.app, 'Delete this row?', 'Delete', () => this.deleteRow(row)).open();
       });
       s.columns.forEach((col) => {
-        const td = tr.createEl('td', { cls: 'osheet-cell' });
+        const td = tr.createEl('td', { cls: `osheet-cell${isWebsiteColumn(col) ? ' osheet-cell-website' : ''}` });
         this.cellEditor(td, row, col, { onChange: (lite) => (lite ? this.lite() : this.changed()) });
       });
       tr.createEl('td', { cls: 'osheet-pad' });
@@ -2691,6 +3227,7 @@ class SheetViewsPlugin extends Plugin {
 
 module.exports = SheetViewsPlugin;
 module.exports._internals = {
-  Logic, SheetView, RowModal, InterviewModal, ViewConfigModal, MetricsConfigModal, WebsiteDisplayModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
+  Logic, SheetView, RowModal, InterviewModal, ViewConfigModal, MetricsConfigModal, WebsiteDisplayModal, CsvImportModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
+  parseCsvText, serializeCsv, prepareCsvImport, encodeCsvList, decodeCsvList,
   defaultViewConfig, configuredFieldColumns, configuredDatePriority,
 };
