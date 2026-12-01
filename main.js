@@ -21,12 +21,16 @@ const TYPES = [
 ];
 const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t[0], t[1]]));
 const TYPE_ICON = Object.fromEntries(TYPES.map((t) => [t[0], t[2]]));
-const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
-const VIEW_ICON = { table: 'table', gallery: 'image', kanban: 'columns', calendar: 'calendar', metrics: 'bar-chart-3' };
+const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['list', 'List'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
+const VIEW_ICON = { table: 'table', gallery: 'image', kanban: 'columns', list: 'list', calendar: 'calendar', metrics: 'bar-chart-3' };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DEFAULT_CATEGORIES = ['AI', 'Developer', 'QA', 'Helpdesk', 'IoT', 'Cybersecurity', 'General IT', 'Others', 'Retail', 'Project Manager'];
 const DEFAULT_STATUSES = ['Wishlist', 'In Progress', 'Applied', 'Screening', 'Interviewing', 'Offer', 'Accepted', 'Rejected', 'Withdrawn', 'Ghosted', 'Blocked'];
+const INTERVIEW_TYPES = [
+  'Recruiter Screen', 'Hiring Manager', 'Behavioral (Online)', 'Behavioral (Onsite/Panel)',
+  'Technical Screen', 'Coding Challenge', 'Executive/Final', 'Other',
+];
 const DEFAULT_PRIORITIES = ['High', 'Medium', 'Low'];
 const DEFAULT_GAPS = ['Citizenship', "Driver's License", 'Experience', 'Junior', 'Location', 'Special Projects', 'Special Tools', 'Advanced AI', 'Late'];
 const DEFAULT_LOCATIONS = ['Christchurch', 'Auckland', 'Otago', 'Wellington', 'North Island', 'South Island', 'Australia', 'International'];
@@ -140,6 +144,14 @@ function parseDate(s) {
   return Number.isNaN(t) ? '' : ymd(new Date(t));
 }
 
+function interviewDateTimeLabel(value, includeDate) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return includeDate
+    ? date.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
 function defaultColumns() {
   return [
     { id: uid(), name: 'Category', type: 'select', options: DEFAULT_CATEGORIES.slice() },
@@ -216,6 +228,18 @@ const Logic = {
     d.rows.forEach((r) => {
       r.id = r.id || uid();
       if (!r.cells || typeof r.cells !== 'object') r.cells = {};
+      if (r.interviews != null) {
+        if (!Array.isArray(r.interviews)) r.interviews = [];
+        r.interviews = r.interviews.filter((interview) => interview && typeof interview === 'object' && !Array.isArray(interview));
+        r.interviews.forEach((interview) => {
+          if (typeof interview.id !== 'string' || !interview.id) interview.id = uid();
+          if (typeof interview.type !== 'string') interview.type = 'Other';
+          if (typeof interview.displayName !== 'string') interview.displayName = '';
+          if (typeof interview.dateTime !== 'string') interview.dateTime = '';
+          if (typeof interview.interviewers !== 'string') interview.interviewers = '';
+          if (typeof interview.prepNotes !== 'string') interview.prepNotes = '';
+        });
+      }
     });
     d.view = Object.assign({ type: 'table', filters: [], sort: null, sortStale: false, kanbanCol: null, calendarCol: null, galleryCol: null, config: {} }, d.view || {});
     if (!VIEWS.some((v) => v[0] === d.view.type)) d.view.type = 'table';
@@ -427,6 +451,7 @@ function defaultViewConfig(sheet, viewName) {
       sheet.columns.find((col) => col.type === 'select');
     return { visibleFields: fieldOrder.filter((id) => !group || id !== group.id), fieldOrder };
   }
+  if (viewName === 'list') return { visibleFields: fieldOrder.slice(), fieldOrder };
   const dates = sheet.columns.filter((col) => col.type === 'date').map((col) => col.id);
   const primaryDate = dates.indexOf(sheet.view.calendarCol);
   if (primaryDate > 0) dates.unshift(dates.splice(primaryDate, 1)[0]);
@@ -902,6 +927,130 @@ class NoteSuggestModal extends FuzzySuggestModal {
   }
 }
 
+class InterviewModal extends Modal {
+  constructor(view, row) {
+    super(view.app);
+    this.view = view;
+    this.row = row;
+  }
+  onOpen() {
+    this.contentEl.empty();
+    this.contentEl.addClass('osheet-modal osheet-interview-modal');
+    this.titleEl.setText(`Add Interview: ${this.view.applicationTitle(this.row)}`);
+    const form = this.contentEl.createDiv('osheet-form osheet-interview-form');
+    const addField = (label, input) => {
+      const field = form.createDiv('osheet-field');
+      field.createDiv({ cls: 'osheet-field-label', text: label });
+      field.createDiv('osheet-field-input').appendChild(input);
+      return input;
+    };
+
+    this.typeInput = document.createElement('select');
+    this.typeInput.className = 'osheet-input osheet-select';
+    INTERVIEW_TYPES.forEach((type) => {
+      const option = document.createElement('option');
+      option.value = type;
+      option.textContent = type;
+      this.typeInput.appendChild(option);
+    });
+    addField('Interview Type', this.typeInput);
+
+    this.displayNameInput = document.createElement('input');
+    this.displayNameInput.type = 'text';
+    this.displayNameInput.className = 'osheet-input';
+    this.displayNameInput.placeholder = 'e.g. Recruiter Screen · Round 1';
+    addField('Round Display Name', this.displayNameInput);
+
+    this.dateTimeInput = document.createElement('input');
+    this.dateTimeInput.type = 'datetime-local';
+    this.dateTimeInput.className = 'osheet-input';
+    this.dateTimeInput.required = true;
+    addField('Interview Date & Time', this.dateTimeInput);
+    form.createDiv({ cls: 'osheet-muted', text: 'Enter the interview time in your local time zone.' });
+
+    this.interviewersInput = document.createElement('input');
+    this.interviewersInput.type = 'text';
+    this.interviewersInput.className = 'osheet-input';
+    this.interviewersInput.placeholder = 'Names or panel details';
+    addField('Interviewers / Panel', this.interviewersInput);
+
+    const prepField = form.createDiv('osheet-field');
+    prepField.createDiv({ cls: 'osheet-field-label', text: 'Prep Notes (Obsidian Note/URI)' });
+    const prepRow = prepField.createDiv('osheet-interview-prep-row');
+    this.prepNotesInput = prepRow.createEl('input', {
+      type: 'text',
+      cls: 'osheet-input',
+      placeholder: 'Vault path or obsidian:// URI',
+      attr: { 'aria-label': 'Prep Notes (Obsidian Note or URI)' },
+    });
+    on(prepRow.createEl('button', { text: 'Choose note', cls: 'osheet-btn' }), 'click', () => {
+      new NoteSuggestModal(this.app, (path) => { this.prepNotesInput.value = path; }).open();
+    });
+
+    const statusCol = metricsColumn(this.view.sheet, 'statusColumnId');
+    const canUpdateStatus = statusCol && ['select', 'text'].includes(statusCol.type);
+    const toggleRow = form.createDiv('osheet-interview-toggle');
+    this.updateStatusInput = toggleRow.createEl('input', {
+      type: 'checkbox',
+      attr: { 'aria-label': 'Update Status To Interviewing' },
+    });
+    this.updateStatusInput.checked = !!canUpdateStatus;
+    this.updateStatusInput.disabled = !canUpdateStatus;
+    const toggleLabel = toggleRow.createDiv();
+    toggleLabel.createEl('label', { text: 'Update Status To Interviewing' });
+    toggleLabel.createDiv({
+      cls: 'osheet-muted',
+      text: canUpdateStatus ? `Update ${statusCol.name} when scheduling.` : 'Map a single-select or text status field to enable this.',
+    });
+
+    this.error = form.createDiv({
+      cls: 'osheet-form-error',
+      attr: { role: 'alert' },
+    });
+    this.error.style.display = 'none';
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Schedule Interview', cls: 'mod-cta' }), 'click', () => this.schedule());
+  }
+  schedule() {
+    const dateTime = new Date(this.dateTimeInput.value);
+    if (!this.dateTimeInput.value || !Number.isFinite(dateTime.getTime())) {
+      this.error.setText('Choose a valid interview date and time.');
+      this.error.style.display = '';
+      this.dateTimeInput.focus();
+      return;
+    }
+    const type = this.typeInput.value;
+    const interview = {
+      id: uid(),
+      type,
+      displayName: this.displayNameInput.value.trim() || type,
+      dateTime: dateTime.toISOString(),
+      interviewers: this.interviewersInput.value.trim(),
+      prepNotes: this.prepNotesInput.value.trim(),
+    };
+    if (!Array.isArray(this.row.interviews)) this.row.interviews = [];
+    this.row.interviews.push(interview);
+    if (this.updateStatusInput.checked) {
+      const statusCol = metricsColumn(this.view.sheet, 'statusColumnId');
+      if (statusCol.type === 'select') {
+        if (!Array.isArray(statusCol.options)) statusCol.options = [];
+        let value = statusCol.options.find((option) => metricStatusKind(option) === 'interviewing');
+        if (!value) {
+          value = 'Interviewing';
+          statusCol.options.push(value);
+        }
+        this.row.cells[statusCol.id] = value;
+      } else {
+        this.row.cells[statusCol.id] = 'Interviewing';
+      }
+    }
+    this.view.changed();
+    this.close();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
 class RowModal extends Modal {
   constructor(view, row) { super(view.app); this.view = view; this.row = row; this.armed = false; }
   onOpen() {
@@ -916,6 +1065,25 @@ class RowModal extends Modal {
       const host = f.createDiv('osheet-field-input');
       this.view.cellEditor(host, this.row, col, { onChange: () => this.view.requestSave() });
     });
+    const interviews = Array.isArray(this.row.interviews) ? this.row.interviews : [];
+    if (interviews.length) {
+      const section = contentEl.createDiv('osheet-interview-list');
+      section.createEl('h3', { text: `Scheduled interviews (${interviews.length})` });
+      interviews.forEach((interview) => {
+        const item = section.createDiv('osheet-interview-row');
+        item.createDiv({ cls: 'osheet-interview-row-title', text: interview.displayName || interview.type || 'Interview' });
+        item.createDiv({ cls: 'osheet-muted', text: interviewDateTimeLabel(interview.dateTime, true) || 'Date and time unavailable' });
+        if (interview.interviewers) item.createDiv({ cls: 'osheet-muted', text: interview.interviewers });
+        if (interview.prepNotes) {
+          const prep = item.createEl('a', { cls: 'osheet-link', text: 'Open prep notes', attr: { href: '#' } });
+          on(prep, 'click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.view.openInterviewPrep(interview.prepNotes, e);
+          });
+        }
+      });
+    }
     const foot = contentEl.createDiv('osheet-modal-foot');
     const del = foot.createEl('button', { text: 'Delete row', cls: 'mod-warning' });
     on(del, 'click', () => {
@@ -1003,6 +1171,7 @@ class SheetView extends TextFileView {
     switch (this.sheet.view.type) {
       case 'gallery': this.renderGallery(host, rows); break;
       case 'kanban': this.renderKanban(host, rows); break;
+      case 'list': this.renderList(host, rows); break;
       case 'calendar': this.renderCalendar(host, rows); break;
       case 'metrics': this.renderMetrics(host, rows); break;
       default: this.renderTable(host, rows);
@@ -1024,24 +1193,41 @@ class SheetView extends TextFileView {
     });
 
     const tools = bar.createDiv('osheet-tools');
-
-    if (v.type === 'kanban') {
-      const cols = s.columns.filter((c) => c.type === 'select');
-      if (cols.length) {
-        const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Group by' } });
-        cols.forEach((c) => sel.createEl('option', { text: 'Group by: ' + c.name, value: c.id }));
-        sel.value = (cols.find((c) => c.id === v.kanbanCol) || cols[0]).id;
-        on(sel, 'change', () => { v.kanbanCol = sel.value; this.changed(); });
+    const iconButton = (icon, label, action, active) => {
+      const button = tools.createEl('button', {
+        cls: `osheet-icon-btn osheet-toolbar-icon${active ? ' is-active' : ''}`,
+        attr: { type: 'button', 'aria-label': label, title: label },
+      });
+      setIcon(button, icon);
+      on(button, 'click', action);
+      return button;
+    };
+    const groupColumns = v.type === 'kanban'
+      ? s.columns.filter((col) => col.type === 'select')
+      : v.type === 'list' || v.type === 'gallery' ? s.columns : [];
+    if (groupColumns.length || v.type === 'gallery') {
+      const groupKey = v.type === 'kanban' ? 'kanbanCol' : v.type === 'list' ? 'listCol' : 'galleryCol';
+      if (v.type === 'gallery' && !v.galleryCol) {
+        const company = s.columns.find((col) => col.name.toLowerCase() === 'company');
+        if (company) v.galleryCol = company.id;
       }
-    }
-    if (v.type === 'gallery') {
-      const company = s.columns.find((c) => c.name.toLowerCase() === 'company');
-      if (!v.galleryCol && company) v.galleryCol = company.id;
-      const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Group gallery by' } });
-      sel.createEl('option', { text: 'No grouping', value: '' });
-      s.columns.forEach((c) => sel.createEl('option', { text: 'Group by: ' + c.name, value: c.id }));
-      sel.value = v.galleryCol || '';
-      on(sel, 'change', () => { v.galleryCol = sel.value || null; this.changed(); });
+      const selected = v[groupKey] || '';
+      const selectedColumn = s.columns.find((col) => col.id === selected);
+      const label = selectedColumn ? `Group by ${selectedColumn.name}` : 'Group by';
+      iconButton('layers', label, (e) => {
+        const menu = new Menu();
+        if (v.type === 'gallery' || v.type === 'list') {
+          menu.addItem((item) => item.setTitle('No grouping').setChecked(!selected).onClick(() => {
+            v[groupKey] = null;
+            this.changed();
+          }));
+        }
+        groupColumns.forEach((col) => menu.addItem((item) => item
+          .setTitle(col.name)
+          .setChecked(selected === col.id)
+          .onClick(() => { v[groupKey] = col.id; this.changed(); })));
+        menu.showAtMouseEvent(e);
+      }, !!selected);
     }
     if (v.type === 'calendar') {
       const cols = s.columns.filter((c) => c.type === 'date');
@@ -1058,47 +1244,48 @@ class SheetView extends TextFileView {
         });
       }
     }
-    if (['gallery', 'kanban', 'calendar'].includes(v.type)) {
-      const configure = tools.createEl('button', {
-        text: 'Configure…',
-        cls: 'osheet-btn',
-        attr: { 'aria-label': `Configure ${v.type} view` },
-      });
-      on(configure, 'click', () => new ViewConfigModal(this, v.type).open());
+    if (['gallery', 'kanban', 'calendar', 'list'].includes(v.type)) {
+      iconButton('settings-2', `Configure ${v.type} view`, () => new ViewConfigModal(this, v.type).open());
     }
     if (v.type === 'metrics') {
-      const configure = tools.createEl('button', {
-        text: 'Configure metrics',
-        cls: 'osheet-btn',
-        attr: { 'aria-label': 'Configure metrics field mappings' },
-      });
-      on(configure, 'click', () => new MetricsConfigModal(this).open());
+      iconButton('settings-2', 'Configure metrics field mappings', () => new MetricsConfigModal(this).open());
     }
 
-    const sortSel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Sort by' } });
-    sortSel.createEl('option', { text: 'Sort: none', value: '' });
-    s.columns.forEach((c) => sortSel.createEl('option', { text: 'Sort: ' + c.name, value: c.id }));
-    sortSel.value = v.sort ? v.sort.colId : '';
-    on(sortSel, 'change', () => {
-      v.sort = sortSel.value ? { colId: sortSel.value, dir: v.sort ? v.sort.dir : 'asc' } : null;
-      v.sortStale = false;
-      this.changed();
-    });
+    const sortColumn = s.columns.find((col) => v.sort && col.id === v.sort.colId);
+    iconButton('arrow-down-wide-narrow', sortColumn ? `Sort by ${sortColumn.name}` : 'Sort rows', (e) => {
+      const menu = new Menu();
+      menu.addItem((item) => item.setTitle('No sort').setChecked(!v.sort).onClick(() => {
+        v.sort = null;
+        v.sortStale = false;
+        this.changed();
+      }));
+      s.columns.forEach((col) => menu.addItem((item) => item
+        .setTitle(col.name)
+        .setChecked(!!v.sort && v.sort.colId === col.id)
+        .onClick(() => {
+          v.sort = { colId: col.id, dir: v.sort && v.sort.colId === col.id ? v.sort.dir : 'asc' };
+          v.sortStale = false;
+          this.changed();
+        })));
+      menu.showAtMouseEvent(e);
+    }, !!sortColumn);
     if (v.sort) {
-      const d = tools.createEl('button', { text: v.sort.dir === 'desc' ? '↓' : '↑', cls: 'osheet-btn', attr: { 'aria-label': 'Toggle sort direction' } });
-      on(d, 'click', () => { v.sort.dir = v.sort.dir === 'desc' ? 'asc' : 'desc'; v.sortStale = false; this.changed(); });
+      iconButton(v.sort.dir === 'desc' ? 'arrow-down' : 'arrow-up', `Sort ${v.sort.dir === 'desc' ? 'descending' : 'ascending'}; toggle direction`, () => {
+        v.sort.dir = v.sort.dir === 'desc' ? 'asc' : 'desc';
+        v.sortStale = false;
+        this.changed();
+      });
       if (v.sortStale) {
-        const refresh = tools.createEl('button', {
-          text: '↻ Reapply sort',
-          cls: 'osheet-btn osheet-sort-stale',
-          attr: { 'aria-label': 'Sort is stale; reapply sort', title: 'Manual row order differs from the active sort.' },
-        });
-        on(refresh, 'click', () => this.reapplySort());
+        const refresh = iconButton('refresh-cw', 'Reapply stale sort', () => this.reapplySort());
+        refresh.addClass('osheet-sort-stale');
+        refresh.setAttribute('title', 'Manual row order differs from the active sort. Reapply sort.');
       }
     }
 
-    const fb = tools.createEl('button', { text: 'Filter' + (v.filters.length ? ` (${v.filters.length})` : ''), cls: 'osheet-btn' + (this.showFilters ? ' is-active' : '') });
-    on(fb, 'click', () => { this.showFilters = !this.showFilters; this.render(); });
+    iconButton('filter', v.filters.length ? `Filters (${v.filters.length})` : 'Filter rows', () => {
+      this.showFilters = !this.showFilters;
+      this.render();
+    }, this.showFilters || v.filters.length > 0);
 
     const nb = tools.createEl('button', { text: '+ New', cls: 'osheet-btn mod-cta' });
     on(nb, 'click', () => this.addRow({}, v.type !== 'table'));
@@ -1166,6 +1353,31 @@ class SheetView extends TextFileView {
     this.changed();
     if (openModal) new RowModal(this, row).open();
     return row;
+  }
+
+  addContact(row) {
+    const col = this.sheet.columns.find((item) => /\bcontacts?\b/i.test(item.name));
+    if (!col) {
+      new Notice('Add a Contacts column before adding a contact.');
+      return;
+    }
+    if (!['text', 'list'].includes(col.type)) {
+      new Notice('The Contacts column must be Text or List (multiple) to add a contact.');
+      return;
+    }
+    new PromptModal(this.app, `Add contact to ${this.applicationTitle(row)}`, '', (value) => {
+      const contact = value.trim();
+      if (!contact) return;
+      if (col.type === 'list') {
+        const contacts = asList(row.cells[col.id]);
+        if (!contacts.includes(contact)) contacts.push(contact);
+        row.cells[col.id] = contacts;
+      } else {
+        const existing = String(row.cells[col.id] || '').trim();
+        row.cells[col.id] = existing ? `${existing}; ${contact}` : contact;
+      }
+      this.changed();
+    }).open();
   }
 
   insertRowAt(index) {
@@ -1315,6 +1527,18 @@ class SheetView extends TextFileView {
     if (nodeId && f.extension === 'canvas') this.focusCanvasNode(leaf, nodeId);
   }
 
+  openInterviewPrep(value, e) {
+    const target = String(value || '').trim();
+    if (!target) return;
+    const scheme = target.match(/^([a-z][a-z\d+.-]*):/i);
+    if (scheme) {
+      if (['obsidian', 'http', 'https'].includes(scheme[1].toLowerCase())) openExternal(target);
+      else new Notice('Prep notes must be a vault path or an Obsidian/http(s) URI.');
+      return;
+    }
+    this.openLink(target, e);
+  }
+
   // Uses undocumented canvas internals. Check these names in the dev console after Obsidian updates.
   focusCanvasNode(leaf, nodeId, tries = 10) {
     const canvas = leaf.view && leaf.view.canvas;
@@ -1331,6 +1555,15 @@ class SheetView extends TextFileView {
   rowTitle(row, skipId) {
     const c = this.titleCol(skipId);
     return c ? Logic.cellText(c, row.cells[c.id]) : '';
+  }
+
+  applicationTitle(row) {
+    const valueFor = (name) => {
+      const col = this.sheet.columns.find((item) => item.name.trim().toLowerCase() === name);
+      return col ? Logic.cellText(col, row.cells[col.id]).trim() : '';
+    };
+    const role = valueFor('role'), company = valueFor('company');
+    return [role, company].filter(Boolean).join(' - ') || this.rowTitle(row) || 'Application';
   }
 
   calendarTitle(row, dateColumnId) {
@@ -1859,6 +2092,108 @@ class SheetView extends TextFileView {
     });
   }
 
+  renderList(host, rows) {
+    if (!rows.length) {
+      host.createDiv({
+        cls: 'osheet-empty',
+        text: this.sheet.rows.length ? 'No rows match the current filters.' : 'No rows yet. Use “+ New” to add one.',
+      });
+      return;
+    }
+
+    const renderRows = (parent, items) => {
+      const list = parent.createDiv('osheet-list');
+      items.forEach((row) => {
+        const configured = this.sheet.view.config.list;
+        const visibleColumns = configured ? configuredFieldColumns(this.sheet, 'list') : this.sheet.columns;
+        const visibleIds = new Set(visibleColumns.map((col) => col.id));
+        const card = list.createDiv('osheet-list-row');
+        const content = card.createDiv('osheet-list-content');
+        const identity = content.createDiv('osheet-list-identity');
+        const companyCol = this.sheet.columns.find((col) => col.name.trim().toLowerCase() === 'company' && visibleIds.has(col.id));
+        const roleCol = this.sheet.columns.find((col) => col.name.trim().toLowerCase() === 'role' && visibleIds.has(col.id));
+        const statusCol = this.sheet.columns.find((col) => col.name.trim().toLowerCase() === 'status' && visibleIds.has(col.id));
+        const company = companyCol && Logic.cellText(companyCol, row.cells[companyCol.id]);
+        const role = roleCol && Logic.cellText(roleCol, row.cells[roleCol.id]);
+        identity.createDiv({ cls: 'osheet-list-company', text: company || role || 'Untitled' });
+        if (company && role) {
+          identity.createSpan({ cls: 'osheet-list-separator', text: '•' });
+          identity.createSpan({ cls: 'osheet-list-role', text: role });
+        }
+        if (statusCol && !isEmpty(row.cells[statusCol.id])) {
+          const status = identity.createDiv('osheet-list-status');
+          this.renderValue(status, statusCol, row.cells[statusCol.id]);
+        }
+
+        const details = content.createDiv('osheet-list-details');
+        visibleColumns.forEach((col) => {
+          if ([companyCol, roleCol, statusCol].some((primary) => primary && primary.id === col.id)) return;
+          const value = row.cells[col.id];
+          if (isEmpty(value)) return;
+          const detail = details.createDiv('osheet-list-detail');
+          setIcon(detail.createSpan('osheet-list-detail-icon'), col.type === 'date' ? 'calendar-days' : col.type === 'url' ? 'link' : 'circle');
+          detail.createSpan({ cls: 'osheet-list-detail-label', text: `${col.name}:` });
+          this.renderValue(detail, col, value);
+        });
+        const actions = card.createDiv('osheet-list-actions');
+        const interview = actions.createEl('button', { text: '+ Interview', cls: 'osheet-btn osheet-list-action' });
+        on(interview, 'click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          new InterviewModal(this, row).open();
+        });
+        const contact = actions.createEl('button', { text: '+ Contact', cls: 'osheet-btn osheet-list-action' });
+        on(contact, 'click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.addContact(row);
+        });
+        const more = actions.createEl('button', {
+          cls: 'osheet-icon-btn osheet-list-more',
+          attr: { type: 'button', 'aria-label': `More actions for ${this.applicationTitle(row)}`, title: 'More actions' },
+        });
+        setIcon(more, 'more-vertical');
+        on(more, 'click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const menu = new Menu();
+          menu.addItem((item) => item.setTitle('Open details').setIcon('square-pen').onClick(() => new RowModal(this, row).open()));
+          menu.addItem((item) => item.setTitle('Delete row').setIcon('trash').onClick(() => {
+            new ConfirmModal(this.app, 'Delete this row?', 'Delete', () => this.deleteRow(row)).open();
+          }));
+          menu.showAtMouseEvent(e);
+        });
+        on(card, 'click', () => new RowModal(this, row).open());
+        card.setAttribute('tabindex', '0');
+        card.setAttribute('role', 'button');
+        card.setAttribute('aria-label', `Open ${this.applicationTitle(row)}`);
+        on(card, 'keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            new RowModal(this, row).open();
+          }
+        });
+      });
+    };
+
+    const groupCol = this.sheet.columns.find((col) => col.id === this.sheet.view.listCol);
+    if (!groupCol) {
+      renderRows(host, rows);
+      return;
+    }
+    const groups = new Map();
+    rows.forEach((row) => {
+      const value = Logic.cellText(groupCol, row.cells[groupCol.id]) || 'No value';
+      if (!groups.has(value)) groups.set(value, []);
+      groups.get(value).push(row);
+    });
+    groups.forEach((items, title) => {
+      const section = host.createDiv('osheet-list-group');
+      section.createEl('h3', { cls: 'osheet-list-group-title', text: title });
+      renderRows(section, items);
+    });
+  }
+
   renderMetrics(host, rows) {
     const sheet = this.sheet;
     const statusCol = metricsColumn(sheet, 'statusColumnId');
@@ -2088,7 +2423,9 @@ class SheetView extends TextFileView {
     const s = this.sheet, v = s.view;
     const datePriority = configuredDatePriority(s);
     const dc = datePriority[0];
-    if (!dc) {
+    const hasInterviewDate = rows.some((row) => Array.isArray(row.interviews) &&
+      row.interviews.some((interview) => Number.isFinite(new Date(interview.dateTime).getTime())));
+    if (!dc && !hasInterviewDate) {
       this.emptyState(host, 'The calendar needs a Date column, and there is none yet.', 'Add a Date column', () => {
         const c = { id: uid(), name: 'Date', type: 'date' };
         s.columns.push(c); v.calendarCol = c.id; this.changed();
@@ -2096,19 +2433,53 @@ class SheetView extends TextFileView {
       return;
     }
     const visibleFields = configuredFieldColumns(s, 'calendar');
-    const renderItem = (container, row) => {
-      const item = container.createDiv('osheet-cal-item');
-      item.createDiv({ cls: 'osheet-cal-item-title', text: this.calendarTitle(row, dc.id) });
-      const values = visibleFields.filter((col) => !isEmpty(row.cells[col.id]));
-      if (values.length) {
-        const details = item.createDiv('osheet-cal-item-fields');
-        values.forEach((col) => {
-          const field = details.createDiv('osheet-cal-item-field');
-          field.createSpan({ cls: 'osheet-card-label', text: col.name + ':' });
-          this.renderValue(field, col, row.cells[col.id]);
+    const renderItem = (container, entry) => {
+      const { row, interview } = entry;
+      const titleText = interview ? (interview.displayName || interview.type || 'Interview') : this.calendarTitle(row, dc ? dc.id : null);
+      const item = container.createDiv('osheet-cal-item' + (interview ? ' osheet-cal-interview' : ''));
+      item.setAttribute('role', 'group');
+      item.setAttribute('tabindex', '0');
+      item.setAttribute('aria-label', interview
+        ? `Scheduled interview: ${titleText} for ${this.applicationTitle(row)}`
+        : `Application: ${titleText}`);
+      if (interview) {
+        const title = item.createDiv('osheet-cal-item-title');
+        const indicator = title.createSpan({ cls: 'osheet-interview-indicator', attr: { 'aria-hidden': 'true' } });
+        setIcon(indicator, 'bell');
+        title.createSpan({ text: titleText });
+        const time = interviewDateTimeLabel(interview.dateTime, false);
+        item.createDiv({
+          cls: 'osheet-interview-meta',
+          text: `${time ? `${time} · ` : ''}${this.applicationTitle(row)}`,
         });
+        if (interview.interviewers) item.createDiv({ cls: 'osheet-interview-meta', text: interview.interviewers });
+        if (interview.prepNotes) {
+          const prep = item.createEl('a', { cls: 'osheet-interview-prep', text: 'Prep notes', attr: { href: '#' } });
+          on(prep, 'click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.openInterviewPrep(interview.prepNotes, e);
+          });
+        }
+      } else {
+        item.createDiv({ cls: 'osheet-cal-item-title', text: titleText });
+        const values = visibleFields.filter((col) => !isEmpty(row.cells[col.id]));
+        if (values.length) {
+          const details = item.createDiv('osheet-cal-item-fields');
+          values.forEach((col) => {
+            const field = details.createDiv('osheet-cal-item-field');
+            field.createSpan({ cls: 'osheet-card-label', text: col.name + ':' });
+            this.renderValue(field, col, row.cells[col.id]);
+          });
+        }
       }
       on(item, 'click', () => new RowModal(this, row).open());
+      on(item, 'keydown', (e) => {
+        if (e.target === item && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          new RowModal(this, row).open();
+        }
+      });
     };
     if (!this.calMonth) { const n = new Date(); this.calMonth = { y: n.getFullYear(), m: n.getMonth() }; }
     const { y, m } = this.calMonth;
@@ -2129,11 +2500,19 @@ class SheetView extends TextFileView {
     const weeks = Math.ceil((offset + dim) / 7);
 
     const byDate = new Map(), nodate = [];
-    rows.forEach((r) => {
-      const key = datePriority.map((col) => parseDate(r.cells[col.id])).find(Boolean);
-      if (!key) { nodate.push(r); return; }
+    const addToDate = (key, entry) => {
       if (!byDate.has(key)) byDate.set(key, []);
-      byDate.get(key).push(r);
+      byDate.get(key).push(entry);
+    };
+    rows.forEach((r) => {
+      const key = dc ? datePriority.map((col) => parseDate(r.cells[col.id])).find(Boolean) : '';
+      if (!key) nodate.push({ row: r, interview: null });
+      else addToDate(key, { row: r, interview: null });
+      (Array.isArray(r.interviews) ? r.interviews : []).forEach((interview) => {
+        const date = new Date(interview.dateTime);
+        if (!Number.isFinite(date.getTime())) return;
+        addToDate(ymd(date), { row: r, interview });
+      });
     });
 
     const today = ymd(new Date());
@@ -2143,16 +2522,18 @@ class SheetView extends TextFileView {
       const cell = grid.createDiv('osheet-cal-day' + (d.getMonth() !== m ? ' is-other' : '') + (key === today ? ' is-today' : ''));
       const top = cell.createDiv('osheet-cal-daytop');
       top.createSpan({ cls: 'osheet-cal-num', text: String(d.getDate()) });
-      on(top.createEl('button', { text: '+', cls: 'osheet-icon-btn osheet-cal-add', attr: { 'aria-label': 'Add on this day' } }), 'click', () => {
-        this.addRow({ [dc.id]: key }, true);
-      });
-      (byDate.get(key) || []).forEach((r) => renderItem(cell, r));
+      if (dc) {
+        on(top.createEl('button', { text: '+', cls: 'osheet-icon-btn osheet-cal-add', attr: { 'aria-label': 'Add on this day' } }), 'click', () => {
+          this.addRow({ [dc.id]: key }, true);
+        });
+      }
+      (byDate.get(key) || []).forEach((entry) => renderItem(cell, entry));
     }
     if (nodate.length) {
       const un = host.createDiv('osheet-cal-un');
       un.createDiv({ cls: 'osheet-muted', text: `No date (${nodate.length})` });
       const wrap = un.createDiv('osheet-cal-unlist');
-      nodate.forEach((r) => renderItem(wrap, r));
+      nodate.forEach((entry) => renderItem(wrap, entry));
     }
   }
 }
@@ -2256,6 +2637,6 @@ class SheetViewsPlugin extends Plugin {
 
 module.exports = SheetViewsPlugin;
 module.exports._internals = {
-  Logic, SheetView, RowModal, ViewConfigModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
+  Logic, SheetView, RowModal, InterviewModal, ViewConfigModal, MetricsConfigModal, blankSheet, VIEWS, optionColor, splitLink, makeLink,
   defaultViewConfig, configuredFieldColumns, configuredDatePriority,
 };

@@ -31,7 +31,7 @@ try {
   Module._load = originalLoad;
 }
 
-const { Logic, SheetView, ViewConfigModal, splitLink, makeLink } = plugin._internals;
+const { Logic, SheetView, InterviewModal, ViewConfigModal, splitLink, makeLink } = plugin._internals;
 
 function makeSheet(rows, options) {
   options = options || {};
@@ -157,9 +157,9 @@ test('view switcher uses icon buttons with accessible labels and selected state'
   view.renderToolbar(root);
 
   const tabs = root.findAll('osheet-tab');
-  assert.deepEqual(tabs.map((tab) => tab.attributes['aria-label']), ['Table', 'Gallery', 'Kanban', 'Calendar', 'Metrics']);
-  assert.deepEqual(tabs.map((tab) => tab.attributes['aria-pressed']), ['true', 'false', 'false', 'false', 'false']);
-  assert.deepEqual(tabs.map((tab) => tab.iconId), ['table', 'image', 'columns', 'calendar', 'bar-chart-3']);
+  assert.deepEqual(tabs.map((tab) => tab.attributes['aria-label']), ['Table', 'Gallery', 'Kanban', 'List', 'Calendar', 'Metrics']);
+  assert.deepEqual(tabs.map((tab) => tab.attributes['aria-pressed']), ['true', 'false', 'false', 'false', 'false', 'false']);
+  assert.deepEqual(tabs.map((tab) => tab.iconId), ['table', 'image', 'columns', 'list', 'calendar', 'bar-chart-3']);
   assert.ok(tabs.every((tab) => tab.attributes.title === tab.attributes['aria-label']));
 });
 
@@ -171,9 +171,60 @@ test('Metrics view exposes an accessible field-mapping control', () => {
 
   view.renderToolbar(host);
 
-  const configure = host.findAll('osheet-btn').find((button) => button.attributes['aria-label'] === 'Configure metrics field mappings');
+  const configure = host.findAll('osheet-toolbar-icon').find((button) => button.attributes['aria-label'] === 'Configure metrics field mappings');
   assert.ok(configure);
-  assert.equal(configure.text(), 'Configure metrics');
+  assert.equal(configure.iconId, 'settings-2');
+  assert.equal(configure.text(), '');
+});
+
+test('List view has icon toolbar controls and exposes interview/contact actions on rows', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'company', name: 'Company', type: 'text' },
+      { id: 'role', name: 'Role', type: 'text' },
+      { id: 'status', name: 'Status', type: 'select', options: ['Applied'] },
+      { id: 'contacts', name: 'Contacts', type: 'text' },
+      { id: 'location', name: 'Location', type: 'text' },
+    ],
+    rows: [{ id: 'application', cells: { company: 'Acme', role: 'Engineer', status: 'Applied', location: 'Auckland' } }],
+    view: { type: 'list' },
+  });
+  const view = makeView(sheet);
+  const toolbar = new FakeElement('div');
+  view.renderToolbar(toolbar);
+
+  const controls = toolbar.findAll('osheet-toolbar-icon');
+  assert.deepEqual(controls.map((button) => button.iconId), ['layers', 'settings-2', 'arrow-down-wide-narrow', 'filter']);
+  assert.deepEqual(controls.map((button) => button.attributes['aria-label']), [
+    'Group by', 'Configure list view', 'Sort rows', 'Filter rows',
+  ]);
+  assert.ok(controls.every((button) => button.text() === ''));
+
+  const host = new FakeElement('div');
+  view.renderList(host, sheet.rows);
+  assert.equal(host.findAll('osheet-list-row').length, 1);
+  assert.deepEqual(host.findAll('osheet-list-action').map((button) => button.text()), ['+ Interview', '+ Contact']);
+  assert.equal(host.findAll('osheet-list-company')[0].text(), 'Acme');
+  assert.equal(host.findAll('osheet-list-role')[0].text(), 'Engineer');
+});
+
+test('List view field configuration hides fields only from List rendering', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'company', name: 'Company', type: 'text' },
+      { id: 'role', name: 'Role', type: 'text' },
+      { id: 'location', name: 'Location', type: 'text' },
+    ],
+    rows: [{ id: 'application', cells: { company: 'Acme', role: 'Engineer', location: 'Auckland' } }],
+    view: { type: 'list', config: { list: { fieldOrder: ['company', 'role', 'location'], visibleFields: ['company', 'role'] } } },
+  });
+  const view = makeView(sheet);
+  const host = new FakeElement('div');
+
+  view.renderList(host, sheet.rows);
+
+  assert.equal(host.findAll('osheet-list-detail-label').length, 0);
+  assert.equal(sheet.rows[0].cells.location, 'Auckland');
 });
 
 test('gallery configuration controls title, visible fields, and field order without removing data', () => {
@@ -369,6 +420,104 @@ test('calendar uses per-row date priority, title templates, and selected visible
 
   sheet.view.config.calendar.titleTemplate = '[Missing] - [Role]';
   assert.equal(view.calendarTitle(sheet.rows[0], 'interview'), 'Engineer');
+});
+
+test('scheduling an interview saves its details and updates the mapped status', () => {
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'phase', name: 'Pipeline Stage', type: 'select', options: ['Applied', 'Interviewing'] },
+      { id: 'role', name: 'Role', type: 'text' },
+      { id: 'company', name: 'Company', type: 'text' },
+    ],
+    rows: [{ id: 'application', cells: { phase: 'Applied', role: 'Engineer', company: 'Acme' } }],
+    view: { config: { metrics: { statusColumnId: 'phase' } } },
+  });
+  const view = makeView(sheet);
+  const row = sheet.rows[0];
+  const modal = Object.create(InterviewModal.prototype);
+  modal.view = view;
+  modal.row = row;
+  modal.typeInput = { value: 'Technical Screen' };
+  modal.displayNameInput = { value: 'Technical Round 1' };
+  modal.dateTimeInput = { value: '2027-01-20T14:30', focus() {} };
+  modal.interviewersInput = { value: 'Alex and Sam' };
+  modal.prepNotesInput = { value: 'Interview Prep.md' };
+  modal.updateStatusInput = { checked: true };
+  modal.error = { style: {}, setText() {} };
+  modal.close = () => {};
+
+  modal.schedule();
+
+  assert.equal(row.cells.phase, 'Interviewing');
+  assert.equal(row.interviews.length, 1);
+  assert.equal(row.interviews[0].type, 'Technical Screen');
+  assert.equal(row.interviews[0].displayName, 'Technical Round 1');
+  assert.equal(row.interviews[0].dateTime, new Date('2027-01-20T14:30').toISOString());
+  assert.equal(row.interviews[0].interviewers, 'Alex and Sam');
+  assert.equal(row.interviews[0].prepNotes, 'Interview Prep.md');
+  assert.equal(view.changeCount, 1);
+
+  const restored = Logic.parse(JSON.stringify(sheet));
+  assert.deepEqual(restored.rows[0].interviews, row.interviews);
+});
+
+test('invalid interview date is rejected and legacy rows remain unchanged', () => {
+  const sheet = Logic.normalize({
+    columns: [{ id: 'phase', name: 'Status', type: 'select', options: ['Applied'] }],
+    rows: [{ id: 'application', cells: { phase: 'Applied' } }],
+  });
+  const row = sheet.rows[0];
+  const modal = Object.create(InterviewModal.prototype);
+  modal.row = row;
+  modal.dateTimeInput = { value: 'not-a-date', focused: false, focus() { this.focused = true; } };
+  modal.error = { style: {}, message: '', setText(value) { this.message = value; } };
+
+  modal.schedule();
+
+  assert.equal(modal.error.message, 'Choose a valid interview date and time.');
+  assert.equal(modal.dateTimeInput.focused, true);
+  assert.equal(row.cells.phase, 'Applied');
+  assert.equal(Object.prototype.hasOwnProperty.call(row, 'interviews'), false);
+});
+
+test('interview calendar events are marked separately and work without a date column', () => {
+  const dateTime = new Date(2024, 0, 10, 11, 30).toISOString();
+  const sheet = Logic.normalize({
+    columns: [
+      { id: 'role', name: 'Role', type: 'text' },
+      { id: 'company', name: 'Company', type: 'text' },
+    ],
+    rows: [{
+      id: 'application',
+      cells: { role: 'Engineer', company: 'Acme' },
+      interviews: [{
+        id: 'interview-1',
+        type: 'Recruiter Screen',
+        displayName: 'Recruiter Round',
+        dateTime,
+        interviewers: 'Jordan',
+        prepNotes: 'Interview Prep.md',
+      }],
+    }],
+    view: { type: 'calendar' },
+  });
+  const view = makeView(sheet);
+  view.calMonth = { y: 2024, m: 0 };
+  view.plugin = { settings: { weekStart: 0 } };
+  view.renderValue = (host, col, value) => host.createSpan({ text: String(value) });
+  view.openInterviewPrep = () => {};
+  const host = new FakeElement('div');
+
+  view.renderCalendar(host, sheet.rows);
+
+  const event = host.findAll('osheet-cal-interview')[0];
+  assert.ok(event);
+  assert.equal(event.attributes.role, 'group');
+  assert.equal(event.findAll('osheet-cal-item-title')[0].text(), 'Recruiter Round');
+  assert.equal(event.findAll('osheet-interview-indicator')[0].iconId, 'bell');
+  assert.ok(event.findAll('osheet-interview-meta')[0].text().includes('Engineer - Acme'));
+  assert.equal(event.findAll('osheet-interview-prep')[0].text(), 'Prep notes');
+  assert.equal(host.findAll('osheet-cal-add').length, 0);
 });
 
 test('metrics use mapped fields, count pipeline stages, contacts, and explicit interview completions', () => {

@@ -22,9 +22,11 @@
 - **Kanban Board**: Drag-and-drop cards across pipeline stage columns (*Wishlist* ➔ *Applied* ➔ *Screening* ➔ *Interviewing* ➔ *Offer* ➔ *Accepted* / *Rejected* / *Withdrawn* / *Ghosted*). Moving cards instantly updates note frontmatter and logs timestamped status activity.
 - **Table View**: Company, Role, Status, Closing Date, Folder, Job Description, CV versions, Cover Letter versions, Notes, and artefact counts. Sort by closing date, filter by deadline, and open linked files directly without exposing raw paths. Drag column borders to resize (widths persist per column), drag headers to reorder columns, and use row handles to save a manual row order. Hover a row boundary to insert a row before or after that position. If a sort is active, insertion preserves the displayed order and marks the sort stale; use **Reapply sort** to restore sorted display. Row dragging is disabled while the sort is current and enabled while it is stale. Filters remain applied, and stale sort state and manual row order persist with the sheet.
 - **Default sheet columns**: Category, Date Applied, Status, Priority, Gaps, Date Posted, Website, Role, Company, Address, Location, Job Type, Mode, Salary, Contacts, Tech Stack, and Note. The singleton sheet adds these defaults once on first open while retaining existing columns and values. URL fields are clickable and open externally; non-URL values remain plain text. Salary supports numeric NZD minimum and maximum values, including equal endpoints. List values share a color per column, with existing custom option colors retained.
-- **List View**: Compact card layout highlighting workplace type, compensation, follow-up deadlines, and next scheduled interviews.
+- **List View**: Compact, grouped application rows showing company, role, status, and populated fields.
+- **List actions**: Add interview rounds and contacts directly from each List row. These actions are intentionally shown only in List View; other views retain their existing row details and editing controls.
 - **Gallery View**: Company-focused headers show the company name prominently with contact details beneath it, followed by the role and existing application fields.
 - **View switcher**: Icon-only buttons for each view, with accessible names and tooltips.
+- **Compact view controls**: Grouping, view configuration, sorting, and filtering use icon buttons with accessible labels and tooltips.
 - **Company View**: Group applications by company, with counts and status breakdowns; search and filters apply here too.
 - **Details pane**: Select an application to see its complete metadata and open linked artefacts.
 - **Saved Views**: Save the current view mode, filters, and sort direction for quick reuse.
@@ -37,6 +39,10 @@
 ### ⚙️ Configurable Sheet Views
 
 Gallery, Kanban, and Calendar views include a **Configure** control for choosing visible fields and their display order. Gallery also supports a configurable card title field. Calendar supports `[Column name]` title templates and an ordered date priority; each row uses its first populated date. These settings are stored with the sheet, do not remove or alter column data, and default gracefully for existing sheets. Kanban card dragging and status updates remain unchanged.
+
+### 🗓️ Interview Scheduling
+
+Open an application row's details and choose **Schedule Interview** to add an interview round with its type, display name, local date and time, interviewers/panel, and an optional prep-note path or URI. The optional status toggle sets the mapped status field to **Interviewing**. Scheduled interviews appear as distinct, warm-colored events in Calendar View, even when the sheet has no application date column; selecting an event opens its application, and prep-note links open the referenced note or URI.
 
 ### 📝 Native Markdown Notes & Data Storage
 
