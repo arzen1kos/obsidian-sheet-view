@@ -1,0 +1,1402 @@
+'use strict';
+/*
+ * Sheet Views - an Excel-like sheet for Obsidian.
+ * Plain JavaScript, no build step. Sheets are stored as JSON in ".osheet" files.
+ */
+const obsidian = require('obsidian');
+const { Plugin, TextFileView, Modal, Menu, Notice, FuzzySuggestModal, PluginSettingTab, Setting, TFile } = obsidian;
+
+const VIEW_TYPE = 'osheet-view';
+const EXT = 'osheet';
+
+const TYPES = [
+  ['text', 'Text', 'Aa'],
+  ['link', 'Obsidian link', '↗'],
+  ['list', 'List (multiple)', '≡'],
+  ['select', 'List (single)', '▾'],
+  ['date', 'Date', '◷'],
+];
+const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t[0], t[1]]));
+const TYPE_ICON = Object.fromEntries(TYPES.map((t) => [t[0], t[2]]));
+const VIEWS = [['table', 'Table'], ['gallery', 'Gallery'], ['kanban', 'Kanban'], ['calendar', 'Calendar'], ['metrics', 'Metrics']];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DEFAULT_STATUSES = [
+  'Wishlist',
+  'In Progress',
+  'Applied',
+  'Screening',
+  'Interviewing',
+  'Offer',
+  'Accepted',
+  'Rejected',
+  'Withdrawn',
+  'Ghosted'
+];
+const STATUS_COLORS = {
+  Wishlist: '#5a1205',
+  InProgress: '#fad60d',
+  Applied: '#00e1ff',
+  Screening: '#9900ff',
+  Interviewing: '#f212fa',
+  Offer: '#3af50b',
+  Accepted: '#00cf3e',
+  Rejected: '#8f6a6a',
+  Withdrawn: '#90a7c9',
+  Ghosted: '#beb8b5',
+};
+const COLOR_PALETTE = [
+  '#3b82f6',
+  '#8b5cf6',
+  '#ec4899',
+  '#06b6d4',
+  '#10b981',
+  '#f59e0b',
+  '#6366f1',
+  '#14b8a6'];
+const safeColor = (value) => /^#[0-9a-f]{6}$/i.test(String(value || '')) ? value : '';
+const optionColor = (col, value) => safeColor(col && col.optionColors && col.optionColors[value]) || STATUS_COLORS[value] || COLOR_PALETTE[Math.abs(String(value).split('').reduce((n, c) => n + c.charCodeAt(0), 0)) % COLOR_PALETTE.length];
+
+/* ------------------------------------------------------------------ helpers */
+
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const isEmpty = (v) => v == null || v === '' || (Array.isArray(v) && v.length === 0);
+const asList = (v) => (Array.isArray(v) ? v : isEmpty(v) ? [] : [String(v)]);
+// const linkLabel = (p) => String(p).split('/').pop().replace(/\.md$/i, '');
+const splitLink = (v) => {
+  const s = String(v), h = s.indexOf('#');
+  if (h < 0) return { path: s, nodeId: null, label: '' };
+  const rest = s.slice(h + 1), bar = rest.indexOf('|');
+  return { path: s.slice(0, h), nodeId: bar < 0 ? rest : rest.slice(0, bar), label: bar < 0 ? '' : rest.slice(bar + 1) };
+};
+const makeLink = (path, nodeId, label) =>
+  nodeId ? `${path}#${nodeId}|${String(label || '').replace(/\s+/g, ' ').slice(0, 60)}` : path;
+const linkLabel = (v) => {
+  const l = splitLink(v);
+  const base = l.path.split('/').pop().replace(/\.(md|canvas)$/i, '');
+  return l.nodeId ? `${base} › ${l.label || l.nodeId}` : base;
+};
+const on = (el, ev, fn) => { el.addEventListener(ev, fn); return el; };
+
+function parseDate(s) {
+  s = String(s == null ? '' : s).trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? '' : ymd(new Date(t));
+}
+
+function blankSheet() {
+  const role = uid(), status = uid(), tags = uid(), due = uid(), note = uid();
+  return {
+    version: 1,
+    columns: [
+      { id: category,
+        name: 'Category',
+        type: 'list',
+        options: [
+          'Developer', 
+          'AI', 
+          'QA', 
+          'Cybersecurity', 
+          'Helpdesk', 
+          'Retail', 
+          'Cleaner'
+        ]
+      },
+      {
+        id: role, 
+        name: 'Role', 
+        type: 'text'
+      },
+      { id: status, name: 'Status', type: 'select', options: DEFAULT_STATUSES.slice(), optionColors: Object.assign({}, STATUS_COLORS) },
+      { id: tags, name: 'Tags', type: 'list', options: [] },
+      { id: due, name: 'Due', type: 'date' },
+      { id: note, name: 'Note', type: 'link' },
+    ],
+    rows: [{ id: uid(), cells: { [name]: 'Example row', [status]: 'Wishlist' } }],
+    view: { type: 'table', filters: [], sort: null, kanbanCol: status, calendarCol: due },
+  };
+}
+
+/* -------------------------------------------------------------------- logic */
+
+const Logic = {
+  uid,
+  parseDate,
+  blank: blankSheet,
+
+  parse(text) {
+    if (!text || !text.trim()) return blankSheet();
+    return Logic.normalize(JSON.parse(text));
+  },
+
+  normalize(d) {
+    if (!d || typeof d !== 'object') throw new Error('Not a sheet file');
+    d.version = 1;
+    if (!Array.isArray(d.columns)) d.columns = [];
+    if (!Array.isArray(d.rows)) d.rows = [];
+    d.columns.forEach((c) => {
+      c.id = c.id || uid();
+      c.name = c.name || 'Column';
+      if (!TYPE_LABEL[c.type]) c.type = 'text';
+      if ((c.type === 'list' || c.type === 'select') && !Array.isArray(c.options)) c.options = [];
+      if (c.type === 'select') {
+        if (c.name.toLowerCase() === 'status' && !c.options.length) c.options = DEFAULT_STATUSES.slice();
+        if (!c.optionColors || typeof c.optionColors !== 'object') c.optionColors = {};
+        Object.keys(c.optionColors).forEach((key) => { if (!safeColor(c.optionColors[key])) delete c.optionColors[key]; });
+      } else {
+        delete c.optionColors;
+      }
+    });
+    d.rows.forEach((r) => {
+      r.id = r.id || uid();
+      if (!r.cells || typeof r.cells !== 'object') r.cells = {};
+    });
+    d.view = Object.assign({ type: 'table', filters: [], sort: null, kanbanCol: null, calendarCol: null, galleryCol: null }, d.view || {});
+    if (!VIEWS.some((v) => v[0] === d.view.type)) d.view.type = 'table';
+    if (!Array.isArray(d.view.filters)) d.view.filters = [];
+    d.view.filters = d.view.filters.filter((f) => d.columns.some((c) => c.id === f.colId));
+    d.view.filters.forEach((f) => {
+      const col = d.columns.find((c) => c.id === f.colId);
+      const ops = Logic.opsFor(col.type);
+      if (!ops.some((o) => o[0] === f.op)) { f.op = ops[0][0]; f.value = ''; }
+    });
+    if (d.view.sort && !d.columns.some((c) => c.id === d.view.sort.colId)) d.view.sort = null;
+    if (!d.columns.some((c) => c.id === d.view.galleryCol)) {
+      const company = d.columns.find((c) => c.name.toLowerCase() === 'company');
+      d.view.galleryCol = company ? company.id : null;
+    }
+    return d;
+  },
+
+  cellText(col, v) {
+    if (isEmpty(v)) return '';
+    if (col.type === 'list') return asList(v).join(', ');
+    if (col.type === 'link') return linkLabel(v);
+    return String(v);
+  },
+
+  opsFor(type) {
+    const E = [['empty', 'Is empty'], ['not_empty', 'Is not empty']];
+    switch (type) {
+      case 'list': return [['has', 'Has'], ['not_has', 'Does not have'], ...E];
+      case 'select': return [['is', 'Is'], ['is_not', 'Is not'], ...E];
+      case 'date': return [['on', 'Is on'], ['before', 'Is before'], ['after', 'Is after'], ...E];
+      default: return [['contains', 'Contains'], ['not_contains', 'Does not contain'], ['equals', 'Equals'], ...E];
+    }
+  },
+
+  matches(row, col, f) {
+    const v = row.cells[col.id];
+    const empty = isEmpty(v);
+    if (f.op === 'empty') return empty;
+    if (f.op === 'not_empty') return !empty;
+    const q = String(f.value == null ? '' : f.value).trim().toLowerCase();
+    if (!q) return true; // incomplete filter: ignore
+    const items = asList(v).map((x) => String(x).toLowerCase());
+    const text = Logic.cellText(col, v).toLowerCase();
+    switch (f.op) {
+      case 'contains': return text.includes(q) || (col.type === 'link' && String(v || '').toLowerCase().includes(q));
+      case 'not_contains': return !text.includes(q);
+      case 'equals': return text === q;
+      case 'has': case 'is': return items.includes(q);
+      case 'not_has': case 'is_not': return !items.includes(q);
+      case 'on': return !empty && String(v) === String(f.value);
+      case 'before': return !empty && String(v) < String(f.value);
+      case 'after': return !empty && String(v) > String(f.value);
+      default: return true;
+    }
+  },
+
+  sortRows(rows, cols, sort) {
+    if (!sort) return rows.slice();
+    const col = cols.find((c) => c.id === sort.colId);
+    if (!col) return rows.slice();
+    const dir = sort.dir === 'desc' ? -1 : 1;
+    return rows
+      .map((r, i) => [r, i])
+      .sort((a, b) => {
+        const va = a[0].cells[col.id], vb = b[0].cells[col.id];
+        const ea = isEmpty(va), eb = isEmpty(vb);
+        if (ea && eb) return a[1] - b[1];
+        if (ea) return 1; // empty values always last
+        if (eb) return -1;
+        const ta = Logic.cellText(col, va), tb = Logic.cellText(col, vb);
+        const c = col.type === 'date'
+          ? (ta < tb ? -1 : ta > tb ? 1 : 0)
+          : ta.localeCompare(tb, undefined, { numeric: true, sensitivity: 'base' });
+        return c * dir || a[1] - b[1];
+      })
+      .map((x) => x[0]);
+  },
+
+  visibleRows(sheet) {
+    const { columns, rows, view } = sheet;
+    const out = rows.filter((r) => view.filters.every((f) => {
+      const c = columns.find((x) => x.id === f.colId);
+      return c ? Logic.matches(r, c, f) : true;
+    }));
+    return Logic.sortRows(out, columns, view.sort);
+  },
+
+  convert(v, from, to, resolve) {
+    if (isEmpty(v)) return to === 'list' ? [] : '';
+    if (from === to) return v;
+    const asText = from === 'link' ? linkLabel(v) : Array.isArray(v) ? v.join(', ') : String(v);
+    switch (to) {
+      case 'list': return Array.isArray(v) ? v : asText.split(',').map((s) => s.trim()).filter(Boolean);
+      case 'select': return Array.isArray(v) ? String(v[0] || '') : asText;
+      case 'date': return parseDate(asText);
+      case 'link': {
+        const hit = resolve ? resolve(asText) : null;
+        return hit || asText;
+      }
+      default: return asText;
+    }
+  },
+
+  remapLinks(sheet, fn) {
+    let changed = false;
+    sheet.columns.filter((c) => c.type === 'link').forEach((c) => {
+      sheet.rows.forEach((r) => {
+        const v = r.cells[c.id];
+        if (typeof v === 'string' && v) {
+          const { path } = splitLink(v);
+          const np = fn(path);
+          if (np !== path) { r.cells[c.id] = np + v.slice(path.length); changed = true; }
+        }
+      });
+    });
+    return changed;
+  },
+};
+
+/* ------------------------------------------------------------------- modals */
+
+class PromptModal extends Modal {
+  constructor(app, titleText, initial, onSubmit) {
+    super(app);
+    this.titleText = titleText; this.initial = initial || ''; this.onSubmit = onSubmit;
+  }
+  onOpen() {
+    this.titleEl.setText(this.titleText);
+    const inp = this.contentEl.createEl('input', { type: 'text', cls: 'osheet-prompt-input', value: this.initial });
+    const submit = () => { const v = inp.value; this.close(); this.onSubmit(v); };
+    on(inp, 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Save', cls: 'mod-cta' }), 'click', submit);
+    inp.focus();
+    if (inp.select) inp.select();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class ConfirmModal extends Modal {
+  constructor(app, message, cta, onConfirm) {
+    super(app);
+    this.message = message; this.cta = cta; this.onConfirm = onConfirm;
+  }
+  onOpen() {
+    this.contentEl.createEl('p', { text: this.message });
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: this.cta, cls: 'mod-warning' }), 'click', () => { this.close(); this.onConfirm(); });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class OptionsModal extends Modal {
+  constructor(app, col, onSave) { super(app); this.col = col; this.onSave = onSave; }
+  onOpen() {
+    this.titleEl.setText(`Options for “${this.col.name}”`);
+    const colorEnabled = this.col.type === 'select';
+    this.contentEl.createEl('p', { cls: 'osheet-muted', text: colorEnabled ? 'Edit options and choose a colour for each one.' : 'One option per row.' });
+    const list = this.contentEl.createDiv('osheet-option-list');
+    const options = (this.col.options || []).map((name) => ({
+      name,
+      color: optionColor(this.col, name),
+    }));
+    const draw = () => {
+      list.empty();
+      if (!options.length) list.createDiv({ cls: 'osheet-muted', text: 'No options yet.' });
+      options.forEach((option, index) => {
+        const row = list.createDiv('osheet-option-row');
+        const name = row.createEl('input', { type: 'text', cls: 'osheet-input', value: option.name, placeholder: 'Option name' });
+        on(name, 'input', () => { option.name = name.value; });
+        if (colorEnabled) {
+          const color = row.createEl('input', { type: 'color', cls: 'osheet-option-color', value: option.color });
+          on(color, 'input', () => { option.color = color.value; });
+        }
+        on(row.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Remove option' } }), 'click', () => {
+          options.splice(index, 1);
+          draw();
+        });
+      });
+      on(list.createEl('button', { text: '+ Add option', cls: 'osheet-btn' }), 'click', () => {
+        options.push({ name: '', color: COLOR_PALETTE[options.length % COLOR_PALETTE.length] });
+        draw();
+        list.querySelector('.osheet-option-row:last-child input[type="text"]')?.focus();
+      });
+    };
+    draw();
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Save', cls: 'mod-cta' }), 'click', () => {
+      const seen = new Set();
+      const clean = options.map((option) => ({ name: option.name.trim(), color: safeColor(option.color) }))
+        .filter((option) => option.name && !seen.has(option.name) && seen.add(option.name));
+      const opts = clean.map((option) => option.name);
+      if (colorEnabled) this.col.optionColors = Object.fromEntries(clean.map((option) => [option.name, option.color || optionColor(this.col, option.name)]));
+      this.close();
+      this.onSave(opts);
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class ListModal extends Modal {
+  constructor(app, col, selected, onSubmit) {
+    super(app);
+    this.col = col; this.opts = (col.options || []).slice(); this.sel = new Set(selected); this.onSubmit = onSubmit;
+    // Values already on the row but missing from the column's options must still be shown (and removable).
+    selected.forEach((x) => { if (!this.opts.includes(x)) this.opts.push(x); });
+  }
+  onOpen() {
+    this.titleEl.setText(this.col.name);
+    this.chipHost = this.contentEl.createDiv('osheet-chips osheet-chips-pick');
+    this.drawChips();
+    const row = this.contentEl.createDiv('osheet-add-option');
+    const inp = row.createEl('input', { type: 'text', cls: 'osheet-prompt-input', placeholder: 'Add an option and press Enter' });
+    const add = () => {
+      const name = inp.value.trim();
+      if (!name) return;
+      if (!this.opts.includes(name)) this.opts.push(name);
+      this.sel.add(name);
+      inp.value = '';
+      this.drawChips();
+    };
+    on(inp, 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Done', cls: 'mod-cta' }), 'click', () => {
+      if (inp.value.trim()) add();
+      const values = this.opts.filter((o) => this.sel.has(o));
+      this.col.options = this.opts;
+      this.close();
+      this.onSubmit(values);
+    });
+    inp.focus();
+  }
+  drawChips() {
+    this.chipHost.empty();
+    if (!this.opts.length) this.chipHost.createSpan({ cls: 'osheet-placeholder', text: 'No options yet.' });
+    this.opts.forEach((o) => {
+      const c = this.chipHost.createSpan({ cls: 'osheet-chip osheet-chip-pick' + (this.sel.has(o) ? ' is-selected' : ''), text: o });
+      on(c, 'click', () => { if (this.sel.has(o)) this.sel.delete(o); else this.sel.add(o); this.drawChips(); });
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+async function readCanvasNodes(app, file) {
+  const data = JSON.parse(await app.vault.read(file));
+  return (data.nodes || []).map((n) => {
+    const raw = n.type === 'group' ? (n.label || 'Group') : n.type === 'text' ? n.text : n.type === 'file' ? n.file : n.type === 'link' ? n.url : n.type;
+    return { id: n.id, type: n.type, label: String(raw || n.id).replace(/\s+/g, ' ').trim().slice(0, 60) };
+  });
+}
+
+class CanvasNodeModal extends FuzzySuggestModal {
+  constructor(app, nodes, onChoose) {
+    super(app);
+    this.nodes = [{ id: null, type: 'canvas', label: 'Entire canvas' }, ...nodes];
+    this.onChoose = onChoose;
+    this.setPlaceholder('Pick a card or group…');
+  }
+  getItems() { return this.nodes; }
+  getItemText(n) { return n.id ? `${n.type} · ${n.label}` : n.label; }
+  onChooseItem(n) { this.onChoose(n); }
+}
+
+class NoteSuggestModal extends FuzzySuggestModal {
+  constructor(app, onChoose) {
+    super(app);
+    this.onChoose = onChoose;
+    this.setPlaceholder('Search notes and canvases…');
+  }
+  getItems() { return this.app.vault.getFiles().filter((f) => f.extension === 'md' || f.extension === 'canvas'); }
+  getItemText(f) { return f.path; }
+  renderSuggestion(match, el) {
+    const f = match.item;
+    el.createDiv({ text: f.basename });
+    el.createEl('small', { cls: 'osheet-muted', text: f.path });
+  }
+  // onChooseItem(f) { this.onChoose(f.path); }
+  async onChooseItem(f) {
+    if (f.extension === 'canvas') {
+      try {
+        const nodes = await readCanvasNodes(this.app, f);
+        new CanvasNodeModal(this.app, nodes, (n) => this.onChoose(makeLink(f.path, n.id, n.label))).open();
+        return;
+      } catch (e) { /* unreadable canvas: fall back to the whole file */ }
+    }
+    this.onChoose(f.path);
+  }
+}
+
+class CanvasTargetModal extends FuzzySuggestModal {
+  constructor(app, onChoose) { super(app); this.onChoose = onChoose; this.setPlaceholder('Choose a canvas for the new node…'); }
+  getItems() {
+    return [{ create: true, path: 'Create a new canvas…' }]
+      .concat(this.app.vault.getFiles().filter((file) => file.extension === 'canvas').map((file) => ({ file, path: file.path })));
+  }
+  getItemText(item) { return item.path; }
+  onChooseItem(item) { this.onChoose(item.file || null); }
+}
+
+class CreateCanvasNodeModal extends Modal {
+  constructor(app, onSubmit, initialName) { super(app); this.onSubmit = onSubmit; this.initialName = initialName || ''; }
+  onOpen() {
+    this.titleEl.setText('Create canvas node');
+    const name = this.contentEl.createEl('input', { type: 'text', cls: 'osheet-input', placeholder: 'Canvas file name', value: this.initialName });
+    const text = this.contentEl.createEl('textarea', { cls: 'osheet-textarea', placeholder: 'Canvas node text' });
+    const foot = this.contentEl.createDiv('osheet-modal-foot');
+    on(foot.createEl('button', { text: 'Cancel' }), 'click', () => this.close());
+    on(foot.createEl('button', { text: 'Create', cls: 'mod-cta' }), 'click', () => {
+      if (!text.value.trim()) { new Notice('Enter text for the canvas node.'); return; }
+      const result = { name: name.value.trim(), text: text.value.trim() };
+      this.close();
+      this.onSubmit(result);
+    });
+    name.focus();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+class RowModal extends Modal {
+  constructor(view, row) { super(view.app); this.view = view; this.row = row; this.armed = false; }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass('osheet-modal');
+    this.titleEl.setText(this.view.rowTitle(this.row) || 'Edit row');
+    const form = contentEl.createDiv('osheet-form');
+    this.view.sheet.columns.forEach((col) => {
+      const f = form.createDiv('osheet-field');
+      f.createDiv({ cls: 'osheet-field-label', text: col.name });
+      const host = f.createDiv('osheet-field-input');
+      this.view.cellEditor(host, this.row, col, { onChange: () => this.view.requestSave() });
+    });
+    const foot = contentEl.createDiv('osheet-modal-foot');
+    const del = foot.createEl('button', { text: 'Delete row', cls: 'mod-warning' });
+    on(del, 'click', () => {
+      if (!this.armed) { this.armed = true; del.setText('Click again to delete'); return; }
+      this.view.deleteRow(this.row);
+      this.close();
+    });
+    on(foot.createEl('button', { text: 'Done', cls: 'mod-cta' }), 'click', () => this.close());
+  }
+  onClose() { this.contentEl.empty(); this.view.render(); }
+}
+
+/* --------------------------------------------------------------------- view */
+
+class SheetView extends TextFileView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.sheet = null;
+    this.raw = '';
+    this.error = null;
+    this.showFilters = false;
+    this.calMonth = null;
+    this.needsRefresh = false;
+    this.dragId = null;
+    this.bodyHost = null;
+  }
+
+  getViewType() { return VIEW_TYPE; }
+  getIcon() { return 'table'; }
+
+  // If the file could not be parsed we hand back the raw text so it is never overwritten.
+  getViewData() { return this.sheet ? JSON.stringify(this.sheet, null, 2) : this.raw; }
+
+  setViewData(data, clear) {
+    this.raw = data;
+    try { this.sheet = Logic.parse(data); this.error = null; } catch (e) { this.sheet = null; this.error = e; }
+    if (clear) { this.showFilters = false; this.calMonth = null; }
+    this.render();
+  }
+
+  clear() { this.sheet = null; this.raw = ''; this.bodyHost = null; this.contentEl.empty(); }
+
+  changed() { this.requestSave(); this.render(); }
+
+  // Save without re-rendering (keeps focus while typing in table cells).
+  lite() {
+    this.requestSave();
+    const v = this.sheet.view;
+    if (v.filters.length || v.sort) this.needsRefresh = true;
+  }
+
+  /* ---- shell */
+
+  render() {
+    const root = this.contentEl;
+    const keep = this.bodyHost ? { t: this.bodyHost.scrollTop, l: this.bodyHost.scrollLeft } : null;
+    root.empty();
+    root.addClass('osheet');
+    this.needsRefresh = false;
+    if (!this.sheet) {
+      root.createDiv({ cls: 'osheet-error', text: `This sheet file could not be read${this.error ? ': ' + this.error.message : ''}. The file has not been changed.` });
+      this.bodyHost = null;
+      return;
+    }
+    this.renderToolbar(root);
+    if (this.showFilters) this.renderFilters(root);
+    this.bodyHost = root.createDiv('osheet-body');
+    this.renderBody();
+    if (keep) { this.bodyHost.scrollTop = keep.t; this.bodyHost.scrollLeft = keep.l; }
+  }
+
+  renderBody() {
+    const host = this.bodyHost;
+    if (!host) return;
+    const keep = { t: host.scrollTop, l: host.scrollLeft };
+    host.empty();
+    const rows = Logic.visibleRows(this.sheet);
+    switch (this.sheet.view.type) {
+      case 'gallery': this.renderGallery(host, rows); break;
+      case 'kanban': this.renderKanban(host, rows); break;
+      case 'calendar': this.renderCalendar(host, rows); break;
+      case 'metrics': this.renderMetrics(host, rows); break;
+      default: this.renderTable(host, rows);
+    }
+    host.scrollTop = keep.t; host.scrollLeft = keep.l;
+  }
+
+  renderToolbar(root) {
+    const s = this.sheet, v = s.view;
+    const bar = root.createDiv('osheet-toolbar');
+    const tabs = bar.createDiv('osheet-tabs');
+    VIEWS.forEach(([k, label]) => {
+      const b = tabs.createEl('button', { text: label, cls: 'osheet-tab' + (v.type === k ? ' is-active' : '') });
+      on(b, 'click', () => { v.type = k; this.changed(); });
+    });
+
+    const tools = bar.createDiv('osheet-tools');
+
+    if (v.type === 'kanban') {
+      const cols = s.columns.filter((c) => c.type === 'select');
+      if (cols.length) {
+        const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Group by' } });
+        cols.forEach((c) => sel.createEl('option', { text: 'Group by: ' + c.name, value: c.id }));
+        sel.value = (cols.find((c) => c.id === v.kanbanCol) || cols[0]).id;
+        on(sel, 'change', () => { v.kanbanCol = sel.value; this.changed(); });
+      }
+    }
+    if (v.type === 'gallery') {
+      const company = s.columns.find((c) => c.name.toLowerCase() === 'company');
+      if (!v.galleryCol && company) v.galleryCol = company.id;
+      const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Group gallery by' } });
+      sel.createEl('option', { text: 'No grouping', value: '' });
+      s.columns.forEach((c) => sel.createEl('option', { text: 'Group by: ' + c.name, value: c.id }));
+      sel.value = v.galleryCol || '';
+      on(sel, 'change', () => { v.galleryCol = sel.value || null; this.changed(); });
+    }
+    if (v.type === 'calendar') {
+      const cols = s.columns.filter((c) => c.type === 'date');
+      if (cols.length) {
+        const sel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Date field' } });
+        cols.forEach((c) => sel.createEl('option', { text: 'Date: ' + c.name, value: c.id }));
+        sel.value = (cols.find((c) => c.id === v.calendarCol) || cols[0]).id;
+        on(sel, 'change', () => { v.calendarCol = sel.value; this.changed(); });
+      }
+    }
+
+    const sortSel = tools.createEl('select', { cls: 'osheet-select', attr: { 'aria-label': 'Sort by' } });
+    sortSel.createEl('option', { text: 'Sort: none', value: '' });
+    s.columns.forEach((c) => sortSel.createEl('option', { text: 'Sort: ' + c.name, value: c.id }));
+    sortSel.value = v.sort ? v.sort.colId : '';
+    on(sortSel, 'change', () => {
+      v.sort = sortSel.value ? { colId: sortSel.value, dir: v.sort ? v.sort.dir : 'asc' } : null;
+      this.changed();
+    });
+    if (v.sort) {
+      const d = tools.createEl('button', { text: v.sort.dir === 'desc' ? '↓' : '↑', cls: 'osheet-btn', attr: { 'aria-label': 'Toggle sort direction' } });
+      on(d, 'click', () => { v.sort.dir = v.sort.dir === 'desc' ? 'asc' : 'desc'; this.changed(); });
+    }
+
+    const fb = tools.createEl('button', { text: 'Filter' + (v.filters.length ? ` (${v.filters.length})` : ''), cls: 'osheet-btn' + (this.showFilters ? ' is-active' : '') });
+    on(fb, 'click', () => { this.showFilters = !this.showFilters; this.render(); });
+
+    const nb = tools.createEl('button', { text: '+ New', cls: 'osheet-btn mod-cta' });
+    on(nb, 'click', () => this.addRow({}, v.type !== 'table'));
+  }
+
+  renderFilters(root) {
+    const s = this.sheet, v = s.view;
+    const panel = root.createDiv('osheet-filters');
+    if (!v.filters.length) panel.createDiv({ cls: 'osheet-muted', text: 'No filters. Rows must match every filter to be shown.' });
+    v.filters.forEach((f, i) => {
+      const col = s.columns.find((c) => c.id === f.colId);
+      if (!col) return;
+      const row = panel.createDiv('osheet-filter-row');
+
+      const cs = row.createEl('select', { cls: 'osheet-select' });
+      s.columns.forEach((c) => cs.createEl('option', { text: c.name, value: c.id }));
+      cs.value = f.colId;
+      on(cs, 'change', () => {
+        const nc = s.columns.find((c) => c.id === cs.value);
+        f.colId = nc.id; f.op = Logic.opsFor(nc.type)[0][0]; f.value = '';
+        this.changed();
+      });
+
+      const os = row.createEl('select', { cls: 'osheet-select' });
+      Logic.opsFor(col.type).forEach(([k, l]) => os.createEl('option', { text: l, value: k }));
+      os.value = f.op;
+      on(os, 'change', () => { f.op = os.value; this.changed(); });
+
+      if (f.op !== 'empty' && f.op !== 'not_empty') {
+        let inp;
+        if (col.type === 'select' || col.type === 'list') {
+          inp = row.createEl('select', { cls: 'osheet-select' });
+          inp.createEl('option', { text: '—', value: '' });
+          (col.options || []).forEach((o) => inp.createEl('option', { text: o, value: o }));
+          inp.value = f.value || '';
+          on(inp, 'change', () => { f.value = inp.value; this.changed(); });
+        } else if (col.type === 'date') {
+          inp = row.createEl('input', { type: 'date', cls: 'osheet-input', value: f.value || '' });
+          on(inp, 'change', () => { f.value = inp.value; this.changed(); });
+        } else {
+          inp = row.createEl('input', { type: 'text', cls: 'osheet-input', value: f.value || '', placeholder: 'Value' });
+          on(inp, 'input', () => { f.value = inp.value; this.requestSave(); this.renderBody(); });
+        }
+      }
+      const rm = row.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Remove filter' } });
+      on(rm, 'click', () => { v.filters.splice(i, 1); this.changed(); });
+    });
+    on(panel.createEl('button', { text: '+ Add filter', cls: 'osheet-btn' }), 'click', () => this.addFilter());
+  }
+
+  /* ---- data operations */
+
+  addFilter(colId) {
+    const s = this.sheet;
+    const col = s.columns.find((c) => c.id === colId) || s.columns[0];
+    if (!col) return;
+    s.view.filters.push({ colId: col.id, op: Logic.opsFor(col.type)[0][0], value: '' });
+    this.showFilters = true;
+    this.changed();
+  }
+
+  addRow(init, openModal) {
+    const row = { id: uid(), cells: Object.assign({}, init || {}) };
+    this.sheet.rows.push(row);
+    this.changed();
+    if (openModal) new RowModal(this, row).open();
+    return row;
+  }
+
+  deleteRow(row) {
+    this.sheet.rows = this.sheet.rows.filter((r) => r.id !== row.id);
+    this.changed();
+  }
+
+  addColumn() {
+    const s = this.sheet;
+    let n = s.columns.length + 1;
+    while (s.columns.some((c) => c.name === 'Column ' + n)) n++;
+    s.columns.push({ id: uid(), name: 'Column ' + n, type: 'text' });
+    this.changed();
+  }
+
+  deleteColumn(col) {
+    const s = this.sheet, v = s.view;
+    s.columns = s.columns.filter((c) => c.id !== col.id);
+    s.rows.forEach((r) => { delete r.cells[col.id]; });
+    v.filters = v.filters.filter((f) => f.colId !== col.id);
+    if (v.sort && v.sort.colId === col.id) v.sort = null;
+    if (v.kanbanCol === col.id) v.kanbanCol = null;
+    if (v.calendarCol === col.id) v.calendarCol = null;
+    this.changed();
+  }
+
+  moveColumn(col, delta) {
+    const cols = this.sheet.columns;
+    const i = cols.findIndex((c) => c.id === col.id), j = i + delta;
+    if (j < 0 || j >= cols.length) return;
+    [cols[i], cols[j]] = [cols[j], cols[i]];
+    this.changed();
+  }
+
+  changeType(col, nt) {
+    if (col.type === nt) return;
+    const s = this.sheet, v = s.view, old = col.type;
+    const resolve = (t) => {
+      const mc = this.app.metadataCache;
+      const f = mc && mc.getFirstLinkpathDest ? mc.getFirstLinkpathDest(t, '') : null;
+      return f ? f.path : null;
+    };
+    let lost = 0;
+    s.rows.forEach((r) => {
+      const before = r.cells[col.id];
+      const nv = Logic.convert(before, old, nt, resolve);
+      if (!isEmpty(before) && isEmpty(nv)) lost++;
+      if (isEmpty(nv)) delete r.cells[col.id]; else r.cells[col.id] = nv;
+    });
+    col.type = nt;
+    if (nt === 'select' || nt === 'list') {
+      const set = new Set(col.options || []);
+      s.rows.forEach((r) => asList(r.cells[col.id]).forEach((x) => set.add(x)));
+      col.options = [...set];
+      if (nt === 'select' && col.name.toLowerCase() === 'status' && !col.options.length) {
+        col.options = DEFAULT_STATUSES.slice();
+        col.optionColors = Object.assign({}, STATUS_COLORS);
+      }
+    } else {
+      delete col.options;
+    }
+    v.filters = v.filters.filter((f) => f.colId !== col.id);
+    if (v.kanbanCol === col.id && nt !== 'select') v.kanbanCol = null;
+    if (v.calendarCol === col.id && nt !== 'date') v.calendarCol = null;
+    if (lost) new Notice(`${lost} value(s) could not be converted to ${TYPE_LABEL[nt]} and were cleared.`);
+    this.changed();
+  }
+
+  // openLink(path, e) {
+  //   const mc = this.app.metadataCache;
+  //   const f = this.app.vault.getAbstractFileByPath(path) || (mc && mc.getFirstLinkpathDest ? mc.getFirstLinkpathDest(path, '') : null);
+  //   if (!f || !(f instanceof TFile)) { new Notice(`Note not found: ${path}`); return; }
+  //   const mod = e && (e.ctrlKey || e.metaKey);
+  //   this.app.workspace.getLeaf(mod ? 'split' : 'tab').openFile(f);
+  // }
+
+  async openLink(value, e) {
+    const { path, nodeId } = splitLink(value);
+    const mc = this.app.metadataCache;
+    const f = this.app.vault.getAbstractFileByPath(path) || (mc && mc.getFirstLinkpathDest ? mc.getFirstLinkpathDest(path, '') : null);
+    if (!f || !(f instanceof TFile)) { new Notice(`Note not found: ${path}`); return; }
+    const leaf = this.app.workspace.getLeaf(e && (e.ctrlKey || e.metaKey) ? 'split' : 'tab');
+    await leaf.openFile(f);
+    if (nodeId && f.extension === 'canvas') this.focusCanvasNode(leaf, nodeId);
+  }
+
+  async addCanvasNode(file, name, text, onCreated) {
+    try {
+      const id = uid();
+      const node = { id, type: 'text', x: 0, y: 0, width: 280, height: 160, text };
+      if (file) {
+        const data = JSON.parse(await this.app.vault.read(file));
+        if (!data || typeof data !== 'object' || !Array.isArray(data.nodes)) throw new Error('Invalid canvas data');
+        const right = data.nodes.reduce((max, item) => Math.max(max, Number(item.x || 0) + Number(item.width || 0)), 0);
+        node.x = right ? right + 40 : 0;
+        node.y = data.nodes.length ? Number(data.nodes[data.nodes.length - 1].y || 0) : 0;
+        data.nodes.push(node);
+        await this.app.vault.modify(file, JSON.stringify(data, null, 2));
+        onCreated(makeLink(file.path, id, text));
+        new Notice('Canvas node created.');
+        return;
+      }
+
+      const rawName = (name || text.split(/\r?\n/)[0]).trim().slice(0, 60) || 'Canvas';
+      const safeName = rawName.replace(/[\\/:*?"<>|#^[\]]/g, '-').trim() || 'Canvas';
+      const parent = this.file && this.file.parent && this.file.parent.path !== '/' ? `${this.file.parent.path}/` : '';
+      let path = `${parent}${safeName}.canvas`, suffix = 2;
+      while (this.app.vault.getAbstractFileByPath(path)) path = `${parent}${safeName} ${suffix++}.canvas`;
+      await this.app.vault.create(path, JSON.stringify({ nodes: [node], edges: [] }, null, 2));
+      onCreated(makeLink(path, id, text));
+      new Notice('Canvas created with the new node.');
+    } catch (error) {
+      console.error('Sheet Views: could not create canvas node', error);
+      new Notice('Could not create the canvas node. Check the console for details.');
+    }
+  }
+
+  // Uses undocumented canvas internals. Check these names in the dev console after Obsidian updates.
+  focusCanvasNode(leaf, nodeId, tries = 10) {
+    const canvas = leaf.view && leaf.view.canvas;
+    const node = canvas && canvas.nodes && canvas.nodes.get(nodeId);
+    if (!node) {
+      if (tries > 0) setTimeout(() => this.focusCanvasNode(leaf, nodeId, tries - 1), 150);
+      else new Notice('Canvas card not found. It may have been deleted.');
+      return;
+    }
+    try { canvas.selectOnly(node); canvas.zoomToSelection(); }
+    catch (_) { try { canvas.zoomToBbox(node.bounds); } catch (__) { /* canvas still opens */ } }
+  }
+
+  rowTitle(row, skipId) {
+    const c = this.titleCol(skipId);
+    return c ? Logic.cellText(c, row.cells[c.id]) : '';
+  }
+
+  titleCol(skipId) { return this.sheet.columns.find((c) => c.id !== skipId); }
+
+  /* ---- column header menu */
+
+  columnMenu(col, e) {
+    const v = this.sheet.view, menu = new Menu();
+    menu.addItem((i) => i.setTitle('Rename').setIcon('pencil').onClick(() => {
+      new PromptModal(this.app, 'Rename column', col.name, (n) => { n = n.trim(); if (n) { col.name = n; this.changed(); } }).open();
+    }));
+    menu.addSeparator();
+    TYPES.forEach(([k, label]) => menu.addItem((i) => i.setTitle('Type: ' + label).setChecked(col.type === k).onClick(() => this.changeType(col, k))));
+    menu.addSeparator();
+    const sorted = (dir) => v.sort && v.sort.colId === col.id && v.sort.dir === dir;
+    menu.addItem((i) => i.setTitle('Sort ascending').setIcon('arrow-up').setChecked(!!sorted('asc')).onClick(() => { v.sort = { colId: col.id, dir: 'asc' }; this.changed(); }));
+    menu.addItem((i) => i.setTitle('Sort descending').setIcon('arrow-down').setChecked(!!sorted('desc')).onClick(() => { v.sort = { colId: col.id, dir: 'desc' }; this.changed(); }));
+    if (v.sort && v.sort.colId === col.id) menu.addItem((i) => i.setTitle('Clear sort').onClick(() => { v.sort = null; this.changed(); }));
+    menu.addItem((i) => i.setTitle('Filter by this column').setIcon('filter').onClick(() => this.addFilter(col.id)));
+    if (col.type === 'select' || col.type === 'list') {
+      menu.addItem((i) => i.setTitle('Edit options…').setIcon('list').onClick(() => {
+        new OptionsModal(this.app, col, (opts) => { col.options = opts; this.changed(); }).open();
+      }));
+    }
+    menu.addSeparator();
+    menu.addItem((i) => i.setTitle('Move left').setIcon('arrow-left').onClick(() => this.moveColumn(col, -1)));
+    menu.addItem((i) => i.setTitle('Move right').setIcon('arrow-right').onClick(() => this.moveColumn(col, 1)));
+    menu.addSeparator();
+    menu.addItem((i) => i.setTitle('Delete column').setIcon('trash').onClick(() => {
+      new ConfirmModal(this.app, `Delete column “${col.name}” and all its values?`, 'Delete', () => this.deleteColumn(col)).open();
+    }));
+    menu.showAtMouseEvent(e);
+  }
+
+  /* ---- cell editor (used by the table and the row dialog) */
+
+  cellEditor(host, row, col, opts) {
+    const commit = (val, lite) => {
+      if (isEmpty(val)) delete row.cells[col.id]; else row.cells[col.id] = val;
+      opts.onChange(!!lite);
+    };
+    const draw = () => {
+      host.empty();
+      const val = row.cells[col.id];
+      if (col.type === 'text') {
+        const inp = host.createEl('input', { type: 'text', cls: 'osheet-input', value: val == null ? '' : String(val) });
+        on(inp, 'change', () => commit(inp.value, true));
+      } else if (col.type === 'date') {
+        const inp = host.createEl('input', { type: 'date', cls: 'osheet-input', value: val || '' });
+        on(inp, 'change', () => commit(inp.value, true));
+      } else if (col.type === 'select') {
+        const sel = host.createEl('select', { cls: 'osheet-input osheet-select-cell' });
+        sel.createEl('option', { text: '', value: '' });
+        const list = (col.options || []).slice();
+        if (val && !list.includes(val)) list.push(val);
+        list.forEach((o) => {
+          const option = sel.createEl('option', { text: o, value: o });
+          option.style.color = optionColor(col, o);
+        });
+        sel.createEl('option', { text: '+ New option…', value: '__new__' });
+        sel.value = val || '';
+        if (val) sel.style.color = optionColor(col, val);
+        on(sel, 'change', () => {
+          if (sel.value === '__new__') {
+            sel.value = val || '';
+            new PromptModal(this.app, 'New option', '', (name) => {
+              name = name.trim();
+              if (!name) return;
+              if (!col.options) col.options = [];
+              if (!col.options.includes(name)) col.options.push(name);
+              commit(name); draw();
+            }).open();
+            return;
+          }
+          commit(sel.value); draw();
+        });
+      } else if (col.type === 'list') {
+        const box = host.createDiv('osheet-chips osheet-clickable');
+        const items = asList(val);
+        if (!items.length) box.createSpan({ cls: 'osheet-placeholder', text: 'Empty' });
+        items.forEach((t) => box.createSpan({ cls: 'osheet-chip', text: t }));
+        on(box, 'click', () => new ListModal(this.app, col, items, (vals) => { commit(vals); draw(); }).open());
+      } else if (col.type === 'link') {
+        const box = host.createDiv('osheet-linkcell');
+        if (val) {
+          // const exists = !!this.app.vault.getAbstractFileByPath(val);
+          const exists = !!this.app.vault.getAbstractFileByPath(splitLink(val).path);
+          const a = box.createEl('a', { cls: 'osheet-link' + (exists ? '' : ' is-unresolved'), text: linkLabel(val), attr: { title: String(val) } });
+          on(a, 'click', (e) => { e.preventDefault(); this.openLink(val, e); });
+        }
+        const pick = box.createEl('button', { text: val ? '✎' : 'Link note…', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Choose note' } });
+        on(pick, 'click', () => new NoteSuggestModal(this.app, (path) => { commit(path); draw(); }).open());
+        const create = box.createEl('button', { text: '+ Canvas node', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Create canvas node' } });
+        on(create, 'click', () => new CanvasTargetModal(this.app, (file) => {
+          new CreateCanvasNodeModal(this.app, ({ name, text }) => {
+            void this.addCanvasNode(file, name, text, (link) => { commit(link); draw(); });
+          }).open();
+        }).open());
+        if (val) {
+          const clr = box.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Clear link' } });
+          on(clr, 'click', () => { commit(''); draw(); });
+        }
+      }
+    };
+    draw();
+  }
+
+  renderValue(host, col, val) {
+    if (col.type === 'list' || col.type === 'select') {
+      asList(val).forEach((t) => {
+        const chip = host.createSpan({ cls: 'osheet-chip' + (col.type === 'select' ? ' osheet-colored-chip' : ''), text: t });
+        if (col.type === 'select') chip.style.setProperty('--osheet-option-color', optionColor(col, t));
+      });
+    } else if (col.type === 'link') {
+      const a = host.createEl('a', { cls: 'osheet-link', text: linkLabel(val), attr: { title: String(val) } });
+      on(a, 'click', (e) => { e.preventDefault(); e.stopPropagation(); this.openLink(val, e); });
+    } else {
+      host.createSpan({ cls: 'osheet-card-text', text: String(val) });
+    }
+  }
+
+  emptyState(host, message, label, fn) {
+    const box = host.createDiv('osheet-empty');
+    box.createDiv({ text: message });
+    on(box.createEl('button', { text: label, cls: 'osheet-btn mod-cta' }), 'click', fn);
+  }
+
+  /* ---- table */
+
+  renderTable(host, rows) {
+    const s = this.sheet, v = s.view;
+    const wrap = host.createDiv('osheet-table-wrap');
+    const table = wrap.createEl('table', { cls: 'osheet-table' });
+    const hr = table.createEl('thead').createEl('tr');
+    hr.createEl('th', { cls: 'osheet-rownum' });
+    s.columns.forEach((col) => {
+      const th = hr.createEl('th', { cls: 'osheet-th' });
+      const inner = th.createDiv('osheet-th-inner');
+      inner.createSpan({ cls: 'osheet-type-icon', text: TYPE_ICON[col.type] });
+      inner.createSpan({ cls: 'osheet-th-name', text: col.name });
+      if (v.sort && v.sort.colId === col.id) inner.createSpan({ cls: 'osheet-th-flag', text: v.sort.dir === 'desc' ? '↓' : '↑' });
+      if (v.filters.some((f) => f.colId === col.id)) inner.createSpan({ cls: 'osheet-th-flag', text: 'filtered' });
+      on(th, 'click', (e) => this.columnMenu(col, e));
+    });
+    const addTh = hr.createEl('th', { cls: 'osheet-add-col' });
+    on(addTh.createEl('button', { text: '+', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Add column' } }), 'click', () => this.addColumn());
+
+    const tb = table.createEl('tbody');
+    rows.forEach((row, ri) => {
+      const tr = tb.createEl('tr');
+      const num = tr.createEl('td', { cls: 'osheet-rownum' });
+      num.createSpan({ cls: 'osheet-rownum-n', text: String(ri + 1) });
+      const acts = num.createSpan('osheet-row-actions');
+      on(acts.createEl('button', { text: '⤢', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Open row' } }), 'click', () => new RowModal(this, row).open());
+      on(acts.createEl('button', { text: '×', cls: 'osheet-icon-btn', attr: { 'aria-label': 'Delete row' } }), 'click', () => {
+        new ConfirmModal(this.app, 'Delete this row?', 'Delete', () => this.deleteRow(row)).open();
+      });
+      s.columns.forEach((col) => {
+        const td = tr.createEl('td', { cls: 'osheet-cell' });
+        this.cellEditor(td, row, col, { onChange: (lite) => (lite ? this.lite() : this.changed()) });
+      });
+      tr.createEl('td', { cls: 'osheet-pad' });
+    });
+    if (!rows.length) {
+      const tr = tb.createEl('tr');
+      tr.createEl('td', {
+        cls: 'osheet-empty-row',
+        attr: { colspan: String(s.columns.length + 2) },
+        text: s.rows.length ? 'No rows match the current filters.' : 'No rows yet. Use “+ New” to add one.',
+      });
+    }
+    on(wrap.createEl('button', { text: '+ New row', cls: 'osheet-btn osheet-foot-add' }), 'click', () => this.addRow());
+
+    // Re-apply sort/filter once the user leaves the table, not while tabbing between cells.
+    on(wrap, 'focusout', () => {
+      if (!this.needsRefresh) return;
+      setTimeout(() => {
+        if (!this.needsRefresh) return;
+        const a = wrap.ownerDocument ? wrap.ownerDocument.activeElement : null;
+        if (a && wrap.contains(a)) return;
+        this.needsRefresh = false;
+        if (this.bodyHost) this.renderBody();
+      }, 60);
+    });
+  }
+
+  /* ---- cards (gallery + kanban) */
+
+  card(host, row, opts) {
+    opts = opts || {};
+    const s = this.sheet;
+    const tc = opts.titleCol || this.titleCol(opts.skip);
+    const c = host.createDiv('osheet-card');
+    if (opts.draggable) {
+      c.setAttribute('draggable', 'true');
+      on(c, 'dragstart', (e) => {
+        this.dragId = row.id;
+        try { e.dataTransfer.setData('text/plain', row.id); } catch (_) { /* ignore */ }
+        c.addClass('is-dragging');
+      });
+      on(c, 'dragend', () => c.removeClass('is-dragging'));
+    }
+    c.createDiv({ cls: 'osheet-card-title', text: (tc ? Logic.cellText(tc, row.cells[tc.id]) : '') || 'Untitled' });
+    s.columns.forEach((col) => {
+      if ((tc && col.id === tc.id) || col.id === opts.skip) return;
+      const val = row.cells[col.id];
+      if (isEmpty(val)) return;
+      const line = c.createDiv('osheet-card-field');
+      if (opts.labels) line.createSpan({ cls: 'osheet-card-label', text: col.name });
+      this.renderValue(line, col, val);
+    });
+    on(c, 'click', () => new RowModal(this, row).open());
+    return c;
+  }
+
+  renderGallery(host, rows) {
+    if (!rows.length) {
+      host.createDiv({ cls: 'osheet-empty', text: this.sheet.rows.length ? 'No rows match the current filters.' : 'No rows yet. Use “+ New” to add one.' });
+      return;
+    }
+    const groupCol = this.sheet.columns.find((c) => c.id === this.sheet.view.galleryCol);
+    if (!groupCol) {
+      const grid = host.createDiv('osheet-gallery');
+      rows.forEach((r) => this.card(grid, r, { labels: true }));
+      return;
+    }
+    const groups = new Map();
+    rows.forEach((row) => {
+      const value = Logic.cellText(groupCol, row.cells[groupCol.id]) || 'No value';
+      if (!groups.has(value)) groups.set(value, []);
+      groups.get(value).push(row);
+    });
+    groups.forEach((items, title) => {
+      const section = host.createDiv('osheet-gallery-group');
+      section.createEl('h3', { text: title, cls: 'osheet-gallery-group-title' });
+      const grid = section.createDiv('osheet-gallery');
+      const roleCol = this.sheet.columns.find((c) => c.id !== groupCol.id && c.name.toLowerCase() === 'role');
+      items.forEach((row) => this.card(grid, row, { labels: true, skip: groupCol.id, titleCol: roleCol }));
+    });
+  }
+
+  renderMetrics(host, rows) {
+    const statusCol = this.sheet.columns.find((c) => c.type === 'select' && c.name.toLowerCase() === 'status');
+    const sourceCol = this.sheet.columns.find((c) => c.name.toLowerCase() === 'source');
+    const countFor = (tests) => rows.filter((row) => tests.some((test) => test.test(String(statusCol ? row.cells[statusCol.id] || '' : '').toLowerCase()))).length;
+    const applied = countFor([{ test: (s) => s === 'applied' || s === 'screening' || s === 'interviewing' || s === 'offer' || s === 'accepted' || s === 'rejected' }]);
+    const responses = countFor([{ test: (s) => ['screening', 'interviewing', 'interview', 'offer', 'accepted'].some((key) => s.includes(key)) }]);
+    const interviews = countFor([{ test: (s) => s.includes('interview') }]);
+    const offers = countFor([{ test: (s) => s.includes('offer') || s.includes('accepted') }]);
+    const cards = host.createDiv('osheet-metrics-kpis');
+    [
+      ['Applications', rows.length],
+      ['Responses', `${responses} (${applied ? Math.round(responses / applied * 100) : 0}%)`],
+      ['Interviews', `${interviews} (${applied ? Math.round(interviews / applied * 100) : 0}%)`],
+      ['Offers', offers],
+    ].forEach(([label, value]) => {
+      const card = cards.createDiv('osheet-metric-card');
+      card.createDiv({ cls: 'osheet-muted', text: label });
+      card.createDiv({ cls: 'osheet-metric-value', text: String(value) });
+    });
+
+    const statusCounts = new Map();
+    rows.forEach((row) => {
+      const value = String(statusCol ? row.cells[statusCol.id] || '' : '').trim() || 'No status';
+      statusCounts.set(value, (statusCounts.get(value) || 0) + 1);
+    });
+    const section = host.createDiv('osheet-metrics-section');
+    section.createEl('h3', { text: 'Pipeline by status' });
+    if (!statusCounts.size) section.createDiv({ cls: 'osheet-muted', text: 'No rows match the current filters.' });
+    statusCounts.forEach((count, status) => {
+      const line = section.createDiv('osheet-metric-status');
+      const label = line.createSpan({ text: status });
+      const color = statusCol ? optionColor(statusCol, status) : '#94a3b8';
+      label.style.setProperty('--osheet-option-color', color);
+      line.createDiv({ cls: 'osheet-metric-track' }).createDiv({ cls: 'osheet-metric-fill' })
+        .setCssStyles({ width: `${rows.length ? count / rows.length * 100 : 0}%`, backgroundColor: color });
+      line.createSpan({ text: `${count} (${rows.length ? Math.round(count / rows.length * 100) : 0}%)`, cls: 'osheet-muted' });
+    });
+
+    const chart = host.createDiv('osheet-metrics-section');
+    chart.createEl('h3', { text: 'Application flow: Source → Status' });
+    this.renderSheetSankey(chart, rows, sourceCol, statusCol);
+  }
+
+  renderSheetSankey(host, rows, sourceCol, statusCol) {
+    if (!rows.length) {
+      host.createDiv({ cls: 'osheet-muted', text: 'No application flow data available.' });
+      return;
+    }
+    const counts = new Map();
+    rows.forEach((row) => {
+      const source = String(sourceCol ? row.cells[sourceCol.id] || '' : '').trim() || 'All applications';
+      const status = String(statusCol ? row.cells[statusCol.id] || '' : '').trim() || 'No status';
+      const key = `${source}\u0000${status}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    const sourceCounts = new Map(), statusCounts = new Map();
+    counts.forEach((count, key) => {
+      const [source, status] = key.split('\u0000');
+      sourceCounts.set(source, (sourceCounts.get(source) || 0) + count);
+      statusCounts.set(status, (statusCounts.get(status) || 0) + count);
+    });
+    const topSources = [...sourceCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([name]) => name);
+    const sources = [...topSources];
+    const otherCount = [...sourceCounts.entries()].reduce((sum, [name, count]) => sum + (topSources.includes(name) ? 0 : count), 0);
+    if (otherCount) sources.push('Other sources');
+    const displayedSourceCounts = new Map(topSources.map((name) => [name, sourceCounts.get(name)]));
+    if (otherCount) displayedSourceCounts.set('Other sources', otherCount);
+    const statuses = [...statusCounts.keys()];
+    const height = Math.max(220, Math.max(sources.length, statuses.length) * 42 + 32);
+    const width = 900, nodeW = 14, leftX = 12, rightX = width - nodeW - 12;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Sankey diagram from application source to status');
+    svg.classList.add('osheet-sankey');
+    const sourceY = new Map(sources.map((name, i) => [name, 20 + i * (height - 50) / Math.max(1, sources.length)]));
+    const statusY = new Map(statuses.map((name, i) => [name, 20 + i * (height - 50) / Math.max(1, statuses.length)]));
+    const maxCount = Math.max(...counts.values());
+    counts.forEach((count, key) => {
+      const [source, status] = key.split('\u0000');
+      const sourceName = topSources.includes(source) ? source : 'Other sources';
+      const y1 = sourceY.get(sourceName) + 7, y2 = statusY.get(status) + 7;
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('d', `M ${leftX + nodeW} ${y1} C ${width * .38} ${y1}, ${width * .62} ${y2}, ${rightX} ${y2}`);
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', statusCol ? optionColor(statusCol, status) : '#64748b');
+      path.setAttribute('stroke-opacity', '.38');
+      path.setAttribute('stroke-width', String(Math.max(2, count / maxCount * 14)));
+      const title = document.createElementNS(svg.namespaceURI, 'title');
+      title.textContent = `${source} → ${status}: ${count}`;
+      path.appendChild(title);
+      svg.appendChild(path);
+    });
+    const addNodes = (names, positions, x, totals, colors, anchor) => names.forEach((name) => {
+      const y = positions.get(name);
+      const rect = document.createElementNS(svg.namespaceURI, 'rect');
+      rect.setAttribute('x', String(x)); rect.setAttribute('y', String(y)); rect.setAttribute('width', String(nodeW)); rect.setAttribute('height', '14');
+      rect.setAttribute('fill', colors(name));
+      svg.appendChild(rect);
+      const text = document.createElementNS(svg.namespaceURI, 'text');
+      text.setAttribute('x', String(anchor === 'start' ? x + nodeW + 7 : x - 7)); text.setAttribute('y', String(y + 11));
+      text.setAttribute('text-anchor', anchor); text.textContent = `${name} (${totals.get(name) || 0})`;
+      svg.appendChild(text);
+    });
+    addNodes(sources, sourceY, leftX, displayedSourceCounts, (name) => COLOR_PALETTE[sources.indexOf(name) % COLOR_PALETTE.length], 'start');
+    const displayedStatusCounts = new Map(statusCounts);
+    addNodes(statuses, statusY, rightX, displayedStatusCounts, (name) => statusCol ? optionColor(statusCol, name) : '#64748b', 'end');
+    host.appendChild(svg);
+  }
+
+  /* ---- kanban */
+
+  renderKanban(host, rows) {
+    const s = this.sheet, v = s.view;
+    const selCols = s.columns.filter((c) => c.type === 'select');
+    const gc = selCols.find((c) => c.id === v.kanbanCol) || selCols[0];
+    if (!gc) {
+      this.emptyState(host, 'Kanban groups cards by a “List (single)” column, and there is none yet.', 'Add a Status column', () => {
+        const c = { id: uid(), name: 'Status', type: 'select', options: DEFAULT_STATUSES.slice(), optionColors: Object.assign({}, STATUS_COLORS) };
+        s.columns.push(c); v.kanbanCol = c.id; this.changed();
+      });
+      return;
+    }
+    if (!gc.options) gc.options = [];
+    const lanes = gc.options.map((o) => ({ key: o, title: o, rows: [] }));
+    const byKey = new Map(lanes.map((l) => [l.key, l]));
+    const none = { key: null, title: 'No value', rows: [] };
+    rows.forEach((r) => {
+      const val = r.cells[gc.id];
+      if (isEmpty(val)) { none.rows.push(r); return; }
+      let l = byKey.get(val);
+      if (!l) { l = { key: val, title: String(val), rows: [] }; lanes.push(l); byKey.set(val, l); }
+      l.rows.push(r);
+    });
+    if (none.rows.length || !lanes.length) lanes.push(none);
+
+    const board = host.createDiv('osheet-board');
+    lanes.forEach((l) => {
+      const lane = board.createDiv('osheet-lane');
+      const head = lane.createDiv('osheet-lane-head');
+      head.createSpan({ cls: 'osheet-lane-title', text: l.title });
+      if (l.key !== null) head.style.setProperty('--osheet-option-color', optionColor(gc, l.key));
+      head.createSpan({ cls: 'osheet-count', text: String(l.rows.length) });
+      const list = lane.createDiv('osheet-lane-list');
+      on(list, 'dragover', (e) => { e.preventDefault(); list.addClass('is-over'); });
+      on(list, 'dragleave', () => list.removeClass('is-over'));
+      on(list, 'drop', (e) => {
+        e.preventDefault();
+        const row = s.rows.find((r) => r.id === this.dragId);
+        this.dragId = null;
+        if (!row) return;
+        if (l.key === null) delete row.cells[gc.id]; else row.cells[gc.id] = l.key;
+        this.changed();
+      });
+      l.rows.forEach((r) => this.card(list, r, { skip: gc.id, draggable: true }));
+      on(lane.createEl('button', { text: '+ New', cls: 'osheet-lane-add' }), 'click', () => {
+        this.addRow(l.key === null ? {} : { [gc.id]: l.key }, true);
+      });
+    });
+    const addLane = board.createDiv('osheet-lane osheet-lane-new');
+    on(addLane.createEl('button', { text: '+ Add group', cls: 'osheet-lane-add' }), 'click', () => {
+      new PromptModal(this.app, 'New group', '', (name) => {
+        name = name.trim();
+        if (name && !gc.options.includes(name)) { gc.options.push(name); this.changed(); }
+      }).open();
+    });
+  }
+
+  /* ---- calendar */
+
+  renderCalendar(host, rows) {
+    const s = this.sheet, v = s.view;
+    const dcols = s.columns.filter((c) => c.type === 'date');
+    const dc = dcols.find((c) => c.id === v.calendarCol) || dcols[0];
+    if (!dc) {
+      this.emptyState(host, 'The calendar needs a Date column, and there is none yet.', 'Add a Date column', () => {
+        const c = { id: uid(), name: 'Date', type: 'date' };
+        s.columns.push(c); v.calendarCol = c.id; this.changed();
+      });
+      return;
+    }
+    if (!this.calMonth) { const n = new Date(); this.calMonth = { y: n.getFullYear(), m: n.getMonth() }; }
+    const { y, m } = this.calMonth;
+    const go = (delta) => { const d = new Date(y, m + delta, 1); this.calMonth = { y: d.getFullYear(), m: d.getMonth() }; this.renderBody(); };
+
+    const nav = host.createDiv('osheet-cal-nav');
+    on(nav.createEl('button', { text: '‹', cls: 'osheet-btn', attr: { 'aria-label': 'Previous month' } }), 'click', () => go(-1));
+    on(nav.createEl('button', { text: 'Today', cls: 'osheet-btn' }), 'click', () => { this.calMonth = null; this.renderBody(); });
+    on(nav.createEl('button', { text: '›', cls: 'osheet-btn', attr: { 'aria-label': 'Next month' } }), 'click', () => go(1));
+    nav.createSpan({ cls: 'osheet-cal-title', text: `${MONTHS[m]} ${y}` });
+
+    const ws = Number(this.plugin.settings.weekStart) || 0;
+    const grid = host.createDiv('osheet-cal');
+    for (let i = 0; i < 7; i++) grid.createDiv({ cls: 'osheet-cal-dow', text: DAYS[(ws + i) % 7] });
+
+    const offset = (new Date(y, m, 1).getDay() - ws + 7) % 7;
+    const dim = new Date(y, m + 1, 0).getDate();
+    const weeks = Math.ceil((offset + dim) / 7);
+
+    const byDate = new Map(), nodate = [];
+    rows.forEach((r) => {
+      const d = r.cells[dc.id];
+      if (isEmpty(d)) { nodate.push(r); return; }
+      if (!byDate.has(d)) byDate.set(d, []);
+      byDate.get(d).push(r);
+    });
+
+    const today = ymd(new Date());
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = new Date(y, m, 1 - offset + i);
+      const key = ymd(d);
+      const cell = grid.createDiv('osheet-cal-day' + (d.getMonth() !== m ? ' is-other' : '') + (key === today ? ' is-today' : ''));
+      const top = cell.createDiv('osheet-cal-daytop');
+      top.createSpan({ cls: 'osheet-cal-num', text: String(d.getDate()) });
+      on(top.createEl('button', { text: '+', cls: 'osheet-icon-btn osheet-cal-add', attr: { 'aria-label': 'Add on this day' } }), 'click', () => {
+        this.addRow({ [dc.id]: key }, true);
+      });
+      (byDate.get(key) || []).forEach((r) => {
+        const p = cell.createDiv({ cls: 'osheet-cal-item', text: this.rowTitle(r, dc.id) || 'Untitled' });
+        on(p, 'click', () => new RowModal(this, r).open());
+      });
+    }
+    if (nodate.length) {
+      const un = host.createDiv('osheet-cal-un');
+      un.createDiv({ cls: 'osheet-muted', text: `No date (${nodate.length})` });
+      const wrap = un.createDiv('osheet-cal-unlist');
+      nodate.forEach((r) => {
+        const p = wrap.createDiv({ cls: 'osheet-cal-item', text: this.rowTitle(r, dc.id) || 'Untitled' });
+        on(p, 'click', () => new RowModal(this, r).open());
+      });
+    }
+  }
+}
+
+/* ----------------------------------------------------------------- settings */
+
+class SheetSettingTab extends PluginSettingTab {
+  constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    new Setting(containerEl)
+      .setName('Week starts on')
+      .setDesc('Used by the calendar view.')
+      .addDropdown((d) => d
+        .addOption('1', 'Monday')
+        .addOption('0', 'Sunday')
+        .addOption('6', 'Saturday')
+        .setValue(String(this.plugin.settings.weekStart))
+        .onChange(async (val) => {
+          this.plugin.settings.weekStart = Number(val);
+          await this.plugin.saveSettings();
+          this.plugin.refreshViews();
+        }));
+  }
+}
+
+/* ------------------------------------------------------------------- plugin */
+
+class SheetViewsPlugin extends Plugin {
+  async onload() {
+    const saved = await this.loadData();
+    this.settings = Object.assign({ weekStart: 1 }, saved || {});
+
+    this.registerView(VIEW_TYPE, (leaf) => new SheetView(leaf, this));
+    this.registerExtensions([EXT], VIEW_TYPE);
+
+    this.addRibbonIcon('table', 'New sheet', () => this.createSheet());
+    this.addCommand({ id: 'new-sheet', name: 'Create new sheet', callback: () => this.createSheet() });
+    this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+      if (file && Array.isArray(file.children)) {
+        menu.addItem((i) => i.setTitle('New sheet').setIcon('table').onClick(() => this.createSheet(file)));
+      }
+    }));
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.onRename(file, oldPath)));
+    this.addSettingTab(new SheetSettingTab(this.app, this));
+  }
+
+  async saveSettings() { await this.saveData(this.settings); }
+
+  refreshViews() {
+    this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((l) => { if (l.view && l.view.render) l.view.render(); });
+  }
+
+  async createSheet(folder) {
+    const active = this.app.workspace.getActiveFile();
+    const parent = folder || this.app.fileManager.getNewFileParent(active ? active.path : '');
+    const base = parent && parent.path && parent.path !== '/' ? parent.path + '/' : '';
+    let name = `${base}Untitled sheet.${EXT}`;
+    for (let n = 2; this.app.vault.getAbstractFileByPath(name); n++) name = `${base}Untitled sheet ${n}.${EXT}`;
+    const file = await this.app.vault.create(name, JSON.stringify(blankSheet(), null, 2));
+    await this.app.workspace.getLeaf(true).openFile(file);
+  }
+
+  // Keep "Obsidian link" cells pointing at the right file when notes are renamed or moved.
+  async onRename(file, oldPath) {
+    if (file.extension === EXT) return;
+    const remap = (p) => {
+      if (p === oldPath) return file.path;
+      if (typeof p === 'string' && p.startsWith(oldPath + '/')) return file.path + p.slice(oldPath.length);
+      return p;
+    };
+    const open = new Map();
+    this.app.workspace.getLeavesOfType(VIEW_TYPE).forEach((l) => {
+      const v = l.view;
+      if (v && v.file && v.sheet) open.set(v.file.path, v);
+    });
+    for (const f of this.app.vault.getFiles()) {
+      if (f.extension !== EXT) continue;
+      const v = open.get(f.path);
+      if (v) {
+        if (Logic.remapLinks(v.sheet, remap)) { v.requestSave(); v.render(); }
+        continue;
+      }
+      try {
+        const sheet = Logic.parse(await this.app.vault.read(f));
+        if (Logic.remapLinks(sheet, remap)) await this.app.vault.modify(f, JSON.stringify(sheet, null, 2));
+      } catch (e) {
+        console.warn('Sheet Views: could not update links in', f.path, e);
+      }
+    }
+  }
+}
+
+module.exports = SheetViewsPlugin;
+module.exports._internals = { Logic, SheetView, RowModal, blankSheet, VIEWS };

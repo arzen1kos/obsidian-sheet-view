@@ -1,11 +1,9 @@
 {
-	"id": "job-application-tracker",
-	"name": "Job Application Tracker",
-	"version": "1.1.0",
-	"minAppVersion": "1.7.2",
-	"description": "Track job applications, contacts, interviews, and filesystem-linked artefacts with Kanban, Table, Gallery, and Company views.",
-	"author": "cruisencode",
-	"authorUrl": "https://github.com/cruisencode",
-	"fundingUrl": "https://www.paypal.com/ncp/payment/RU38X6DN7W2V6",
-	"isDesktopOnly": false
+  "id": "sheet-views",
+  "name": "Sheet Views",
+  "version": "0.3.1",
+  "minAppVersion": "1.4.0",
+  "description": "Excel-like sheets with typed columns, filtering, sorting, and table, gallery, kanban and calendar views.",
+  "author": "",
+  "isDesktopOnly": false
 }
