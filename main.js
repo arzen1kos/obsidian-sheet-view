@@ -3119,7 +3119,7 @@ class SheetView extends TextFileView {
     const renderItem = (container, entry) => {
       const { row, interview, kind, timeValue } = entry;
       const isInterview = kind === 'interview';
-      const identity = [valueFor(row, roleCol), valueFor(row, companyCol)].filter(Boolean).join(' - ');
+      const identity = [valueFor(row, roleCol), valueFor(row, companyCol)].filter(Boolean).join(`\n`);
       const address = isInterview
         ? (String(interview && interview.address || '').trim() || valueFor(row, addressCol))
         : '';
